@@ -145,14 +145,39 @@ PAIR_FIELDS = ("article_no", "building", "floor_info", "price_krw", "direction",
 
 
 class UF:
-    def __init__(s, keys): s.p = {k: k for k in keys}
+    def __init__(s, keys):
+        s.p = {k: k for k in keys}
+        s.m = {k: [k] for k in keys}   # 루트 → 멤버
     def find(s, k):
         while s.p[k] != k:
             s.p[k] = s.p[s.p[k]]; k = s.p[k]
         return k
     def union(s, a, b):
         ra, rb = s.find(a), s.find(b)
-        if ra != rb: s.p[ra] = rb
+        if ra != rb:
+            s.p[ra] = rb
+            s.m[rb] += s.m.pop(ra)
+    def union_unless(s, a, b, differ):
+        """두 그룹 사이에 '다른 물건 확정' 쌍이 하나라도 있으면 합치지 않는다.
+
+        쌍 점수는 이행적이지 않다. 12층~고층, 고층~13층이 각각 병합 수준이어도
+        12층과 13층은 별개 세대다. 그냥 union하면 사슬을 타고 한 그룹이 되어
+        snapshot 19 신현대 109동에서 네이버 묶음 10개(12층·13층·고층, 93~100억)가
+        물건 하나로 뭉쳤다(2026-10-30). 하한이 과소 계상되고, 사슬이 매주 달리
+        끊기며 가짜 소멸/신규가 조사일 축에 찍힌다.
+        """
+        ra, rb = s.find(a), s.find(b)
+        if ra == rb:
+            return True
+        if any(frozenset((x, y)) in differ for x in s.m[ra] for y in s.m[rb]):
+            return False
+        s.union(a, b)
+        return True
+
+
+def differ_path(sid):
+    """run이 남기는 '다른 물건 확정' 쌍 목록. apply가 같은 차단을 걸 때 쓴다."""
+    return os.path.join(os.path.dirname(DB), f"differ_{sid}.json")
 
 
 def load(con, sid):
@@ -210,18 +235,25 @@ def run(sid):
         buckets[(a["complex_no"], a["trade_type"], a["building"] or "?",
                  round(a["area_exclusive"] or 0, 1))].append(a)
 
-    ambiguous = []
+    ambiguous, same, differ = [], [], set()
     for key, items in buckets.items():
         for x, y in itertools.combinations(items, 2):
             s = pair_score(x, y)
             if s >= RULE_SAME:
-                uf.union(x["article_no"], y["article_no"])
-            elif s >= RULE_DIFF:
+                same.append((s, x["article_no"], y["article_no"]))
+            elif s < RULE_DIFF:
+                differ.add(frozenset((x["article_no"], y["article_no"])))
+            else:
                 ambiguous.append({
                     "score": round(s, 2), "bucket": list(map(str, key)),
                     "a": {k: x[k] for k in PAIR_FIELDS},
                     "b": {k: y[k] for k in PAIR_FIELDS},
                 })
+    # 강한 쌍부터 합쳐야 막힌 병합이 약한 쪽에서 나온다.
+    blocked = sum(not uf.union_unless(a, b, differ)
+                  for _, a, b in sorted(same, key=lambda t: (-t[0], t[1], t[2])))
+    json.dump(sorted(map(sorted, differ)),
+              open(differ_path(sid), "w", encoding="utf-8"))
 
     groups = write_groups(con, sid, arts, uf)
     amb_path = os.path.join(os.path.dirname(DB), f"ambiguous_{sid}.json")
@@ -230,6 +262,8 @@ def run(sid):
     print(f"snapshot {sid}: 원시 {len(arts)}건 / 네이버 묶음 {naver_groups}건(상한) "
           f"-> 자체 2차 병합 {len(groups)}건(하한)")
     print(f"  애매 쌍 {len(ambiguous)}건 -> {amb_path}")
+    if blocked:
+        print(f"  사슬 병합 차단 {blocked}건 (그룹 사이에 '다른 물건 확정' 쌍이 있음)")
 
 
 def apply_ai_verdicts(sid, verdict_path):
@@ -246,11 +280,15 @@ def apply_ai_verdicts(sid, verdict_path):
     for members in gm.values():
         for m in members[1:]:
             uf.union(members[0], m)
+    differ = {frozenset(p) for p in json.load(open(differ_path(sid), encoding="utf-8"))}
     ai_pairs = set()
     for v in verdicts:
         if v.get("same"):
-            uf.union(str(v["a"]), str(v["b"]))
-            ai_pairs.update({str(v["a"]), str(v["b"])})
+            a, b = str(v["a"]), str(v["b"])
+            if not uf.union_unless(a, b, differ):
+                print(f"  AI same 보류 {a}~{b}: 두 그룹 사이에 '다른 물건 확정' 쌍이 있음")
+                continue
+            ai_pairs.update({a, b})
     groups = write_groups(con, sid, arts, uf, ai_pairs)
     print(f"snapshot {sid}: AI 판정 {len(verdicts)}건 반영 -> 최종 {len(groups)}그룹")
 

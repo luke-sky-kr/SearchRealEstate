@@ -1186,7 +1186,7 @@ function trendPlot(tt) {
 function flowAt(i, tt) {
   const sid = DATA.snapshots[i].id;
   const cur = unitsFor(sid, tt);
-  const out = { sid, cur, prev: [], kept: [], neu: [], gone: [], enter: [],
+  const out = { sid, cur, prev: [], kept: [], neu: [], gone: [], enter: [], regroup: [],
                 delta: new Map(), tag: new Map() };
   if (i === 0) {
     for (const u of cur) out.tag.set(u.gk, "base");
@@ -1196,12 +1196,16 @@ function flowAt(i, tt) {
   out.prev = unitsFor(pid, tt);
   const pmap = new Map(out.prev.map(u => [u.uid, u]));
   const alive = new Set(cur.map(u => u.uid));
+  // 그룹만 다시 묶인 물건 — 매물은 그대로라 신규도 소멸도 아니다 (link_snapshots.py 판정)
+  const regroup = new Set(DATA.regroup[sid] || []);
   for (const u of cur) {
     const m = u.uid == null ? null : pmap.get(u.uid);
     if (m) {
       out.kept.push(u);
       out.tag.set(u.gk, "kept");
       if (u.p != null && m.p != null) out.delta.set(u.gk, u.p - m.p);
+    } else if (regroup.has(u.uid)) {
+      out.regroup.push(u); out.tag.set(u.gk, "kept");
     } else if (covered(pid, u.cx)) {
       out.neu.push(u); out.tag.set(u.gk, "new");
     } else {
@@ -1209,7 +1213,7 @@ function flowAt(i, tt) {
     }
   }
   // 이번 조사에서 안 훑은 단지의 물건은 사라진 게 아니라 안 본 것이다
-  out.gone = out.prev.filter(u => !alive.has(u.uid) && covered(sid, u.cx));
+  out.gone = out.prev.filter(u => !alive.has(u.uid) && covered(sid, u.cx) && !regroup.has(u.uid));
   return out;
 }
 

@@ -14,6 +14,15 @@
      중개사가 매물을 내렸다 다시 올리면 매물번호가 바뀌므로 이 경로가 필요하다.
   탐욕적 1:1 배정. 점수가 같으면 호가 차이가 작은 쪽을 먼저 붙인다.
 
+물건 수가 바뀌어도 매물은 그대로일 수 있다:
+  dedup 그룹은 조사마다 새로 짓는다. 호가가 같은 값으로 수렴하거나 네이버가
+  묶음을 고치면, 지난주 두 물건이 이번 주 한 물건이 된다. 1:1 배정에서 남는
+  쪽을 소멸로 세면 팔리지 않은 매물이 소멸로 찍힌다(snapshot 19 신현대 매매
+  소멸 73건 중 25건이 아직 게시 중이었다, 2026-10-30). 그래서
+    merge — 직전 물건이 배정을 못 받았지만 그 매물이 이번 조사에도 있다
+    split — 이번 물건이 배정을 못 받았지만 그 매물이 직전 조사에도 있었다
+  로 따로 남기고, 소멸/신규에는 넣지 않는다.
+
 사용: python3 scripts/link_snapshots.py [--rebuild]
       기본은 아직 연결되지 않은 스냅샷만 이어 붙인다. --rebuild는 전체 재계산.
 """
@@ -162,6 +171,8 @@ def run(rebuild=False):
 
         con.execute("DELETE FROM unit_links WHERE snapshot_id=?", (sid,))
         con.execute("DELETE FROM unit_events WHERE snapshot_id=?", (sid,))
+        cur_arts = set().union(*(u["arts"] for u in cur.values()))
+        prev_arts = set().union(*(u["arts"] for u in prev_groups.values())) if prev_groups else set()
         cur_unit = {}
         for gk, u in cur.items():
             hit = assigned.get(gk)
@@ -178,6 +189,8 @@ def run(rebuild=False):
             if prev_price is None:
                 # 직전 조사에 아예 없던 단지라면 신규 매물이 아니라 조사 편입이다.
                 ev = "new" if (not prev_sid or u["complex_no"] in prev_cov) else "enter"
+                if ev == "new" and u["arts"] & prev_arts:
+                    ev = "split"   # 매물은 직전에도 있었다 — 그룹만 갈라졌다
                 delta = None
             else:
                 delta = (u["price"] or 0) - prev_price
@@ -194,8 +207,9 @@ def run(rebuild=False):
                 uid = prev_unit[pg]
                 if uid in alive or u["complex_no"] not in cur_cov:
                     continue   # 이번에 안 훑은 단지는 사라진 게 아니라 안 본 것이다
+                ev = "merge" if u["arts"] & cur_arts else "gone"   # 매물이 살아 있으면 흡수다
                 con.execute("INSERT INTO unit_events VALUES (?,?,?,?,?,?,?,?,?,?)",
-                            (sid, uid, u["complex_no"], u["trade_type"], "gone", None,
+                            (sid, uid, u["complex_no"], u["trade_type"], ev, None,
                              u["price"], None, prev_sid,
                              days_between(first_seen.get(uid, today), today)))
 
@@ -210,6 +224,9 @@ def run(rebuild=False):
                 f"호가↑ {chg.get('up', 0)} · 호가↓ {chg.get('down', 0)}")
         if n_enter:
             line += f" · 조사편입 {n_enter}(단지 추가분, 신규 아님)"
+        if cnt.get("merge") or cnt.get("split"):
+            line += (f" · 재묶음 병합 {cnt.get('merge', 0)}/분리 {cnt.get('split', 0)}"
+                     "(매물은 그대로, 신규·소멸 아님)")
         if skipped:
             line += f" · 이번에 안 훑은 단지 {', '.join(skipped)}(소멸로 세지 않음)"
         print(line)

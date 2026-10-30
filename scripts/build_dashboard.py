@@ -133,6 +133,12 @@ def build(db=DB):
     # 조사일을 가로지르는 물건 식별자. 이게 있어야 신규/소멸을 조사일 축에서 셀 수 있다.
     uid = {(r["snapshot_id"], r["group_key"]): r["unit_id"]
            for r in con.execute("SELECT snapshot_id, group_key, unit_id FROM unit_links")}
+    # 그룹만 다시 묶인 물건(merge/split). 매물은 그대로라 신규/소멸로 세지 않는다.
+    # 판정은 link_snapshots.py가 한다 — 여기서 다시 계산하지 않는다.
+    regroup = defaultdict(list)
+    for r in con.execute("""SELECT snapshot_id, unit_id FROM unit_events
+                            WHERE event IN ('merge', 'split') ORDER BY 1, 2"""):
+        regroup[r["snapshot_id"]].append(r["unit_id"])
     # 조사일마다 실제로 훑은 단지. 단지를 추가/제외한 것을 신규/소멸로 착각하면 안 된다.
     coverage = defaultdict(list)
     for r in con.execute("""SELECT snapshot_id, complex_no FROM raw_articles
@@ -189,6 +195,7 @@ def build(db=DB):
         "addedAt": added,
         "snapshots": snapshots,
         "coverage": {str(k): v for k, v in coverage.items()},
+        "regroup": {str(k): v for k, v in regroup.items()},
         "units": units,
         "integrity": integrity,
         # 평형 키는 단지마다 따로다 — "단지번호|대표전용면적"
