@@ -76,18 +76,25 @@ scripts/dedup.py          네이버 묶음 위의 보수적 2차 병합 + 애매
 scripts/integrity.py      누락(missing) 감시 + 물량 밴드 폭(wide) 감시
 scripts/link_snapshots.py 조사일을 가로질러 같은 물건을 잇고 변화(신규/소멸/호가)를 기록
 scripts/build_dashboard.py  DB → JSON → dashboard/index.html 한 장으로 굽기
+scripts/backup.py         DB(최근 4개)·수집 원본·판정 JSON을 OneDrive로 백업
 dashboard/template.html   대시보드 앱 본체 (여기를 고친다. index.html은 생성물)
 run_all.py                조사 1회를 끝까지 돌리는 오케스트레이터
 data/monitor.db           SQLite
 ```
 
-파이프라인: `collect → ingest → dedup → (AI 판정) → dedup apply → integrity → link → dashboard`
+파이프라인: `collect → ingest → dedup → (AI 판정) → dedup apply → integrity → link → dashboard → backup`
 평소에는 `python3 run_all.py` 한 줄이면 된다.
 
 **조사는 사용자가 지시할 때만 돈다.** 예약 스케줄러는 쓰지 않는다(2026-08-29 폐기).
 이 노트북은 Modern Standby 전용이라 예약 시각에 깨어 있을지를 통제할 수 없고,
 신뢰할 수 없는 예약은 조용히 결측을 만든다 — 실측 근거는 README의 "왜 예약을 버렸나".
 자동화를 다시 제안하지 말 것. 조사 1회는 1분이면 끝난다.
+
+**백업은 조사에 붙어 돈다**(2026-12-04). DB·수집 원본·AI 판정은 전부 `.gitignore` 대상이라
+git에 없고, 지나간 조사일은 다시 수집할 수 없다. `run_all.py` 마지막 단계가
+`/mnt/c/Users/*/OneDrive/naver-monitor-backup/`(또는 `NAVER_BACKUP_DIR`)로 복사한다.
+백업이 실패해도 조사는 실패로 치지 않고 경고만 낸다 — `python3 scripts/backup.py`로 다시 돌린다.
+OneDrive 아래에서는 방금 만든 폴더의 rename이 막히므로 임시 폴더→rename 패턴을 쓰지 않는다.
 
 ## 데이터 모델 요점
 
