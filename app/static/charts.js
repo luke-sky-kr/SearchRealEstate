@@ -129,3 +129,58 @@ function spark(vals, ts, color) {
   const lo = Math.min(...v), hi = Math.max(...v), P = vals.map((x, i) => x == null ? null : [3 + (ts[i] - ts[0]) / (ts.at(-1) - ts[0]) * 84, 21 - (hi > lo ? (x - lo) / (hi - lo) : .5) * 18]);
   return sv("svg", { width: 90, height: 24, "aria-hidden": "true", style: "vertical-align:middle" }, runs(P).map(r => sv("path", { d: "M" + r.map(i => P[i].join()).join("L"), fill: "none", stroke: color, "stroke-width": 2 })), sv("circle", { cx: P.findLast(Boolean)[0], cy: P.findLast(Boolean)[1], r: 2.5, fill: color }));
 }
+
+/* ── 실거래 차트: 가로축은 계약일. 두 차트가 같은 축을 써서 위아래로 맞춰 읽는다. ── */
+function monthX(W, L, R, months) {
+  const k1 = monthKey(TAT) + 1, k0 = k1 - months, t0 = monthAt(k0), t1 = monthAt(k1);
+  return { k0, k1, t0, t1, X: t => L + (t - t0) / (t1 - t0) * (W - L - R) };
+}
+const ym = k => `${Math.floor(k / 12)}.${String(k % 12 + 1).padStart(2, "0")}`;
+function monthAxis(s, m, H) {
+  const w = m.X(monthAt(m.k0 + 1)) - m.X(m.t0), step = [1, 2, 3, 6, 12].find(n => n * w >= 52) || 12;
+  for (let k = m.k0; k < m.k1; k++) if ((k - m.k0) % step === 0) s.append(txt(m.X(monthAt(k)) + w / 2, H - 6, ym(k)));
+}
+/* 점 = 실거래, 선과 음영 = 조사일별 중위 호가와 사분위. ask: [{y,lo,hi,n}|null] — ask[i]는 조사일 i */
+function tradeChart(host, ts, ask, o) {
+  const W = wide(host), H = 300, L = 60, R = 14, T = 10, B = 24, m = monthX(W, L, R, o.months), key = o.key, fmt = o.fmt;
+  ts = ts.filter(t => t[key] != null && t.t >= m.t0); const line = ask.map((p, i) => p && SN[i].t >= m.t0 ? p : null);
+  const vals = [...ts.map(t => t[key]), ...line.filter(Boolean).flatMap(p => [p.lo, p.hi])];
+  if (!vals.length) return host.append(h("div", { class: "empty" }, "이 기간에 실거래와 호가가 없습니다."));
+  const yt = ticks(Math.min(...vals), Math.max(...vals)), Y = v => T + (yt.at(-1) - v) / (yt.at(-1) - yt[0]) * (H - T - B), X = m.X;
+  const s = sv("svg", { class: "ch", viewBox: `0 0 ${W} ${H}`, height: H, role: "img", "aria-label": "계약일별 실거래가와 조사일별 중위 호가" });
+  for (const v of yt) s.append(sv("line", { x1: L, x2: W - R, y1: Y(v), y2: Y(v), stroke: "var(--grid)" }), txt(L - 8, Y(v) + 4, fmt(v), { "text-anchor": "end" }));
+  monthAxis(s, m, H);
+  for (const run of runs(line)) {
+    const x = i => X(SN[i].t);
+    s.append(sv("path", { fill: "var(--ink2)", opacity: .14, d: "M" + run.map(i => `${x(i)},${Y(line[i].hi)}`).join("L") + "L" + run.toReversed().map(i => `${x(i)},${Y(line[i].lo)}`).join("L") + "Z" }),
+      sv("path", { fill: "none", stroke: "var(--ink2)", "stroke-width": 2, "stroke-linejoin": "round", d: "M" + run.map(i => `${x(i)},${Y(line[i].y)}`).join("L") }));
+  }
+  line.forEach((p, i) => { if (!p) return; const c = sv("circle", { cx: X(SN[i].t), cy: Y(p.y), r: 7, fill: "transparent" });
+    c.addEventListener("pointermove", e => tip(e, h("b", {}, SN[i].day + " 조사"), tr("var(--ink2)", "중위 호가", fmt(p.y)), tr(null, "사분위", `${fmt(p.lo)}~${fmt(p.hi)}`), tr(null, "물건", p.n + "건"))); c.addEventListener("pointerleave", untip); s.append(c); });
+  for (const t of ts.toReversed()) {
+    const x = X(t.t), y = Y(t[key]), mark = t.off ? sv("path", { d: `M${x - 3.5},${y - 3.5}l7,7m0,-7l-7,7`, stroke: "var(--muted)", "stroke-width": 1.6, "pointer-events": "none" })
+      : sv("circle", { cx: x, cy: y, r: 4, fill: t.direct ? "var(--surface)" : o.color, "fill-opacity": t.direct ? 1 : .75, stroke: t.direct ? o.color : "var(--surface)", "stroke-width": t.direct ? 1.8 : 1, "pointer-events": "none" });
+    const hit = sv("circle", { cx: x, cy: y, r: 8, fill: "transparent" });
+    hit.addEventListener("pointermove", e => tip(e, h("b", {}, `${t.d} 계약${t.off ? " (해제)" : ""}`), tr(null, "실거래가", eok(t.p)), tr(null, "평형", t.py ? t.py + "평" : "미상"), tr(null, "층", tFloor(t)), t.ppy && tr(null, "평당", num(t.ppy) + "만"), t.direct && tr(null, "방식", "직거래")));
+    hit.addEventListener("pointerleave", untip); s.append(mark, hit);
+  }
+  host.append(s);
+}
+const tFloor = t => (t.dong ? /(\d+)\D*$/.exec(t.dong)?.[1] + "동 " : "") + (t.fl ? t.fl + "층" : "층 미상");
+function tradeVolume(host, ts, o) {
+  const W = wide(host), H = 180, L = 60, R = 14, T = 16, B = 24, m = monthX(W, L, R, o.months), ks = Array.from({ length: m.k1 - m.k0 }, (_, i) => m.k0 + i);
+  const n = new Map(ks.map(k => [k, { ok: 0, off: 0 }])); for (const t of ts) { const c = n.get(monthKey(t.t)); if (c) t.off ? c.off++ : c.ok++; }
+  const yt = ticks(0, Math.max(4, ...[...n.values()].map(c => c.ok)), 3), Y = v => T + (1 - v / yt.at(-1)) * (H - T - B);
+  const s = sv("svg", { class: "ch", viewBox: `0 0 ${W} ${H}`, height: H, role: "img", "aria-label": "계약월별 실거래 건수" });
+  for (const v of yt) s.append(sv("line", { x1: L, x2: W - R, y1: Y(v), y2: Y(v), stroke: "var(--grid)" }), txt(L - 8, Y(v) + 4, num(v), { "text-anchor": "end" }));
+  monthAxis(s, m, H);
+  for (const k of ks) {
+    const c = n.get(k), x = m.X(monthAt(k)), w = m.X(monthAt(k + 1)) - x, bw = Math.min(w - 2, 40), done = monthDone(k), y = Y(c.ok);
+    if (c.ok) s.append(sv("rect", { x: x + (w - bw) / 2, width: bw, y, height: Y(0) - y, fill: o.color, "fill-opacity": done ? 1 : .3, stroke: done ? null : o.color, "stroke-dasharray": done ? null : "3 2" }));
+    if (!done && w >= 40) s.append(txt(x + w / 2, y - 5, "집계 중"));
+    const hit = sv("rect", { x, width: w, y: 0, height: H, fill: "transparent" });
+    hit.addEventListener("pointermove", e => tip(e, h("b", {}, ym(k)), tr(o.color, "거래", c.ok + "건"), c.off > 0 && tr(null, "해제(제외)", c.off + "건"), !done && h("div", { class: "mut" }, "신고 기한이 남아 더 늘 수 있습니다")));
+    hit.addEventListener("pointerleave", untip); s.append(hit);
+  }
+  host.append(s);
+}

@@ -47,7 +47,7 @@ function offline(msg) { $("offline").hidden = !msg; $("offline").textContent = m
 function toast(msg) { const t = h("div", { class: "toast" }, msg); $("toasts").append(t); setTimeout(() => t.remove(), 5000); }
 
 /* ── 모델 ── */
-let D = null, STATUS = null, CX = [], COLOR = {}, SN = [], LI = -1, IDX, BYUID, LEAVES, FLOW, BULK, PERIODS = [], WATCH = new Set();
+let D = null, STATUS = null, CX = [], COLOR = {}, SN = [], LI = -1, IDX, BYUID, LEAVES, FLOW, BULK, PERIODS = [], TRADES = new Map(), TAT = null, WATCH = new Set();
 const cxName = cx => D.complexes[cx] || cx;
 const cxColor = cx => COLOR[cx] || "var(--muted)";
 const covered = (i, cx) => i >= 0 && (D.coverage[SN[i].id] || []).includes(cx);
@@ -75,6 +75,8 @@ function setData(d) {
     if (!l) LEAVES.set(u.lk, l = { cx: u.cx, dong: u.dong, pk: u.pk, py: u.py, ty: u.ty, sup: u.sup, fb: u.fb, n: 0 });
     if (u.i === LI) l.n++;
   }
+  TRADES = new Map(); TAT = d.trades?.at ? Date.parse(d.trades.at) : null;
+  for (const t of d.trades?.rows || []) { t.t = Date.parse(t.d); t.ppy = t.sup ? t.p / (t.sup / PY) : null; TRADES.has(t.cx) ? TRADES.get(t.cx).push(t) : TRADES.set(t.cx, [t]); }
   // 저가 후보: 같은 단지·평형·거래유형 중위보다 7% 이상 낮은 호가 (비교 대상 5건 이상)
   const g = Map.groupBy(at.size ? d.units.filter(u => u.i === LI && u.p) : [], u => u.cx + u.pk + u.tt);
   for (const us of g.values()) {
@@ -120,6 +122,35 @@ function flow(i, tt, ok = shown, j = i - 1) {
   return { kept: f.kept.filter(x => ok(x.u)), neu: f.neu.filter(ok), gone: f.gone.filter(ok), enter: f.enter.filter(ok), regroup: f.regroup.filter(ok) };
 }
 
+/* ── 실거래 ──
+   시간축은 조사일이 아니라 계약일이다. 신고 기한이 계약 후 30일이라 월말+30일이 지나야 그 달이
+   다 찬다. 그 전 달은 '집계 중'으로 표시하고 거래 속도 계산에서 뺀다. 해제된 거래는 어디서도
+   세지 않고, 직거래는 건수에는 넣되 시세 기준에서는 뺀다. */
+const tradesOf = (cx, py = null) => (TRADES.get(cx) || []).filter(t => py == null || t.py === py);   // 최신순
+const monthAt = k => Date.UTC(Math.floor(k / 12), k % 12, 1), monthKey = ms => { const d = new Date(ms); return d.getUTCFullYear() * 12 + d.getUTCMonth(); };
+const monthDone = k => TAT != null && TAT >= monthAt(k + 1) + 30 * DAY;
+const REF = { days: 365, last: 5, min: 3 }, PACE = { months: 6, min: 3 };
+/* 평형별 시세 기준: 최근 1년 안의 최신 5건 중위가. 거래가 드물어 기간을 짧게 자르면 대부분 비고,
+   길게만 잡으면 옛 시세가 섞인다. 3건 미만이면 값을 내지 않는다. */
+function refPrice(cx, py) {
+  const a = tradesOf(cx, py).filter(t => py != null && !t.off && !t.direct && TAT - t.t <= REF.days * DAY).slice(0, REF.last);
+  return a.length < REF.min ? null : { p: median(a.map(t => t.p)), n: a.length, from: a.at(-1).d, to: a[0].d };
+}
+/* 호가 괴리율: 물건마다 자기 평형의 시세 기준과 비교한 뒤 중위를 낸다. 평형 구성이 달라도 섞이지 않는다. */
+function askGap(us) {
+  const memo = new Map(), g = [];
+  for (const u of us) { const k = u.cx + "|" + u.py; if (!memo.has(k)) memo.set(k, u.py ? refPrice(u.cx, u.py) : null); const r = memo.get(k); if (r && u.p) g.push(u.p / r.p - 1); }
+  // 몇 건만 비교된 값이 단지 전체의 괴리율로 읽히지 않게, 물건의 30% 이상이 비교될 때만 낸다.
+  return g.length < 3 || g.length < us.length * .3 ? null : { v: median(g), n: g.length, all: us.length };
+}
+/* 소진 개월수: 지금 매물 ÷ 신고가 끝난 최근 6개월의 월평균 거래 */
+function pace(cx, okPy, us) {
+  if (TAT == null) return null;
+  let k = monthKey(TAT); while (!monthDone(k)) k--;
+  const lo = monthAt(k - PACE.months + 1), hi = monthAt(k + 1), n = tradesOf(cx).filter(t => !t.off && t.t >= lo && t.t < hi && okPy(t.py)).length, m = n / PACE.months;
+  return { n, m, from: k - PACE.months + 1, to: k, left: n >= PACE.min && us.length ? { lo: us.length / m, hi: us.reduce((a, u) => a + u.ng, 0) / m } : null };
+}
+
 /* 일괄 철회·재게시 감지. 여러 중개사가 광고를 한꺼번에 내리면 팔리지 않은 물건이 소멸로 찍히고,
    싼 매물이 빠지면서 대표 호가까지 오른 것처럼 보인다. 수치는 고치지 않고 경고만 붙인다.
    기준은 과거 조사 전체로 맞췄다: 한 곳의 변동은 흔하지만(25건) 3곳 이상은 2026-12-31 신현대뿐이다. */
@@ -146,7 +177,7 @@ const BULK_NAME = { out: "일괄 철회", in: "일괄 재게시" };
 /* ── 상태 ── */
 const STORE = "nm-app-v1";
 const S = { tt: "A1", sel: new Set(), mode: "30", hidden: new Set(), open: new Set(), filters: false, theme: null,
-            sort: { key: "p", dir: 1 }, chip: "all", q: "", cx: null, pk: null, limit: 200 };
+            sort: { key: "p", dir: 1 }, chip: "all", q: "", cx: null, pk: null, limit: 200, span: 12 };
 function defaults() {
   const out = new Set();
   for (const cx of CX) {

@@ -1,6 +1,6 @@
 "use strict";
 /* 화면 전환, 필터, 조사 실행, 단지 관리 */
-const PAGES = { overview: ["개요", pageOverview, 1], complex: ["단지 분석", pageComplex], trends: ["시장 추이", pageTrends, 1], structure: ["매물 구조", pageStructure, 1], listings: ["매물 목록", pageListings, 1], survey: ["조사", pageSurvey], settings: ["단지 관리", pageSettings] };
+const PAGES = { overview: ["개요", pageOverview, 1], complex: ["단지 분석", pageComplex], trends: ["시장 추이", pageTrends, 1], trades: ["실거래", pageTrades], structure: ["매물 구조", pageStructure, 1], listings: ["매물 목록", pageListings, 1], survey: ["조사", pageSurvey], settings: ["단지 관리", pageSettings] };
 let page = "overview", job = { running: false, total: 0 }, lines = [], polling = false, replaceMode = null, added = null;
 
 function render() {
@@ -130,7 +130,7 @@ async function load() {
   const known = LEAVES && new Set(LEAVES.keys()), [d, st, w] = await Promise.all([api("/api/data"), api("/api/status"), api("/api/watchlist")]);
   setData(d); STATUS = st; WATCH = new Set(w.items); known ? extend(known) : restore(); save();
 }
-function route() { const [, p, a] = location.hash.split("/"); page = PAGES[p] ? p : "overview"; if (p === "complex" && a) S.cx = a; closeUnit(); render(); scrollTo(0, 0); }
+function route() { const [, p, a] = location.hash.split("/"); page = PAGES[p] ? p : "overview"; if ((p === "complex" || p === "trades") && a) S.cx = a; closeUnit(); render(); scrollTo(0, 0); }
 function theme() { const dark = S.theme ? S.theme === "dark" : matchMedia("(prefers-color-scheme: dark)").matches; document.documentElement.dataset.theme = dark ? "dark" : "light"; $("theme").textContent = dark ? "밝은 화면" : "어두운 화면"; return dark; }
 $("theme").onclick = () => { S.theme = theme() ? "light" : "dark"; theme(); save(); };
 $("tt").onclick = e => { const t = e.target.dataset.tt; if (t) { S.tt = t; save(); render(); } };

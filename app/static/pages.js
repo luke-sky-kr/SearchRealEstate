@@ -82,8 +82,8 @@ function pageOverview() {
   const past = SN.reduce((a, s, i) => Math.abs(SN[LI].t - s.t - 4 * WEEK) < Math.abs(SN[LI].t - SN[a].t - 4 * WEEK) ? i : a, 0), pastDays = Math.round((SN[LI].t - SN[past].t) / DAY);
   const from = SN.findIndex(s => s.t >= SN[LI].t - 12 * WEEK - DAY), ts = SN.slice(from).map(s => s.t);
   const rows = vis().flatMap(cx => T.map(tt => {
-    const u = sel(LI, tt, only(cx)), f = flow(LI, tt, only(cx)), g = P && flow(P.i, tt, only(cx), P.j), k = g ? cuts(g) : { n: 0, down: 0, up: 0 }, v = volPts(cx, tt, shown);
-    return { cx, tt, b: band(u), net: f.enter.length ? null : f.neu.length - f.gone.length, pn: g && !g.enter.length ? { neu: g.neu.length, gone: g.gone.length } : null, kw: k.n >= 10 ? rateWeek(k.down / k.n, P.days) : null, k, med: median(u.map(x => x.p)), ppy: median(u.map(x => x.ppy)), v, ix: idxPts(cx, tt, shown) };
+    const u = sel(LI, tt, only(cx)), sp = new Set(u.map(x => x.py)), au = tt === "A1" ? askOf(cx, p => sp.has(p)) : [], f = flow(LI, tt, only(cx)), g = P && flow(P.i, tt, only(cx), P.j), k = g ? cuts(g) : { n: 0, down: 0, up: 0 }, v = volPts(cx, tt, shown);
+    return { cx, tt, b: band(u), net: f.enter.length ? null : f.neu.length - f.gone.length, pn: g && !g.enter.length ? { neu: g.neu.length, gone: g.gone.length } : null, kw: k.n >= 10 ? rateWeek(k.down / k.n, P.days) : null, k, med: median(u.map(x => x.p)), ppy: median(u.map(x => x.ppy)), v, ix: idxPts(cx, tt, shown), ag: askGap(au), pc: tt === "A1" ? pace(cx, p => sp.has(p), au) : null };
   })).filter(r => r.b);
   const warn = P ? bulks(vis(), T, [P]) : [], hitBy = r => warn.filter(b => b.cx === r.cx && b.tt === r.tt);
   const sig = [];
@@ -102,10 +102,11 @@ function pageOverview() {
       tile(`호가 인하 (${days})`, c.n ? pct(c.down / c.n) : "—", `이어진 ${num(c.n)}건 중 ${c.down}건`),
       tile(`호가 인상 (${days})`, c.n ? pct(c.up / c.n) : "—", `이어진 ${num(c.n)}건 중 ${c.up}건`),
       tile("저가 후보", num(cheap.length), "같은 평형 중위보다 7% 이상 낮음")),
-    card("단지 비교", "행을 누르면 단지 분석으로 갑니다. 순증감은 직전 조사 대비 실제 건수이고 조사 편입과 재묶음은 뺍니다. 인하율은 조사 간격이 달라도 비교할 수 있게 7일 기준으로 환산했습니다.", table([
+    card("단지 비교", "행을 누르면 단지 분석으로 갑니다. 순증감은 직전 조사 대비 실제 건수이고 조사 편입과 재묶음은 뺍니다. 인하율은 조사 간격이 달라도 비교할 수 있게 7일 기준으로 환산했습니다." + (T.includes("A1") && TAT != null ? " " + GAP_HELP + " 소진 개월수는 매물을 월평균 거래로 나눈 값이고, 둘 다 고른 평형 전체로 계산합니다." : ""), table([
       { t: "단지", l: 1, v: r => [sw(r.cx), cxName(r.cx), bulkTag(hitBy(r))] }, ...(S.tt === "both" ? [{ t: "거래", l: 1, v: r => TT[r.tt] }] : []),
       { t: "물건 수", v: r => bandTxt(r.b) }, { t: `순증감 (${days})`, v: r => r.net == null ? h("span", { class: "mut" }, "편입") : h("span", { class: tone(r.net) }, signed(r.net)) },
       { t: "인하율 (7일당)", v: r => pct(r.kw, 0) }, { t: "중위 호가", v: r => eok(r.med && Math.round(r.med / 100) * 100) }, { t: "평당 호가", v: r => r.ppy ? num(r.ppy) + "만" : "—" },
+      ...(T.includes("A1") && TAT != null ? [{ t: "호가 괴리율", v: r => gapTxt(r.ag) }, { t: "소진 개월수", v: r => leftTxt(r.pc) }] : []),
       { t: "물량 추이 (12주)", v: r => spark(r.v.slice(from).map(p => p && p.y), ts, cxColor(r.cx)) }], rows, { go: r => { S.cx = r.cx; S.pk = null; location.hash = "#/complex/" + r.cx; } })),
     h("div", { class: "grid2" },
       card("이번 조사 시그널", null, sig.length ? h("ul", { class: "list" }, sig.slice(0, 7).map(s => h("li", {}, sw(s[1]), h("div", { class: "g" }, h("b", {}, s[2]), bulkTag(s[4]), h("small", {}, s[3]))))) : emptyList("눈에 띄는 변화가 없습니다.")),
@@ -157,6 +158,46 @@ const pageTrends = () => [
   card("신규와 소멸", "위가 신규, 아래 옅은 막대가 소멸입니다. 막대 폭은 실제 조사 간격이고 높이는 7일당 건수라서, 간격이 달라도 높이끼리 비교할 수 있습니다. 3일이 안 되는 간격은 이웃 구간에 합칩니다. 실제 건수는 막대에 마우스를 올리면 나옵니다.", facets((n, tt) => { const r = flowRows(tt, vis(), shown); flowChart(n, r); const e = enterNote(r); e && n.append(e); })),
   card("호가 인하율", "이어진 물건 중 호가를 내린 비율을 7일 기준으로 환산한 값입니다. 3일이 안 되는 간격은 이웃 구간에 합칩니다. 물량보다 먼저 움직이는 매도 압력 지표로 봅니다. 10건 미만이면 그리지 않습니다.", facets((n, tt) => lineChart(n, cxSeries(cx => cutPts(cx, tt, shown)), { zero: true, fmt: v => pct(v, 0), tip: p => `7일당 ${pct(p.y)} (${dayN(p.days)}간 ${p.down}/${p.n}건)` }))),
   card("평당 호가", "공급면적 3.3㎡당 중위 호가(만원)입니다. 평형 구성이 바뀌면 값도 바뀌니 평형을 고정하고 읽으세요.", facets((n, tt) => lineChart(n, cxSeries(cx => quartPts(cx, tt, shown, "ppy").map(p => p && { y: p.y, n: p.n })), { H: 300, tip: p => `${num(p.y)}만 (${p.n}건)` })))];
+
+/* ── 실거래 ── */
+const gapTxt = g => g ? h("span", { class: tone(Math.round(g.v * 100)), title: `비교한 물건 ${g.n}/${g.all}건` }, signed(g.v * 100, x => x.toFixed(0)) + "%") : "—";
+const mon = v => v >= 10 ? num(v) : v.toFixed(1), leftTxt = p => !p?.left ? "—" : mon(p.left.lo) === mon(p.left.hi) ? mon(p.left.lo) + "개월" : `${mon(p.left.lo)}–${mon(p.left.hi)}개월`;
+const askOf = (cx, okPy) => at(LI, "A1").filter(u => u.cx === cx && okPy(u.py));
+const GAP_HELP = "호가 괴리율은 물건마다 같은 평형의 최근 1년 실거래 중 최신 5건 중위가와 비교한 값의 중위입니다(3건 미만인 평형은 제외). 비교된 물건이 30%보다 적으면 표시하지 않습니다.";
+function pageTrades() {
+  if (TAT == null) return [emptyList("실거래 데이터가 없습니다. 터미널에서 python3 scripts/collect_trades.py --months 36 을 실행하세요.")];
+  if (!CX.includes(S.cx)) S.cx = CX[0];
+  const cx = S.cx, all = tradesOf(cx), pys = [...new Set([...all.map(t => t.py), ...askOf(cx, () => true).map(u => u.py)].filter(Boolean))].sort((a, b) => a - b);
+  if (S.pk != null && !pys.includes(S.pk)) S.pk = null;
+  const py = S.pk, okPy = p => py == null || p === py, ts = tradesOf(cx, py), us = askOf(cx, okPy), valid = ts.filter(t => !t.off), color = cxColor(cx);
+  const ref = py == null ? null : refPrice(cx, py), g = askGap(us), pc = pace(cx, okPy, us), last = valid.find(t => !t.direct), key = py == null ? "ppy" : "p", fmt = py == null ? v => num(v) + "만" : eok;
+  const ask = quartPts(cx, "A1", u => okPy(u.py), key), inSpan = ts.filter(t => monthKey(t.t) > monthKey(TAT) - S.span), off = inSpan.filter(t => t.off).length;
+  const cmp = CX.map(c => { const u = askOf(c, () => true), v = tradesOf(c).filter(t => !t.off); return { cx: c, y: v.filter(t => TAT - t.t <= 365 * DAY).length, pc: pace(c, () => true, u), g: askGap(u), last: v.find(t => !t.direct) }; });
+  const span = h("div", { class: "seg", role: "group", "aria-label": "기간" }, [[12, "1년"], [24, "2년"], [36, "3년"]].map(([n, l]) => h("button", { type: "button", "aria-pressed": String(S.span === n), onclick: () => { S.span = n; render(); } }, l)));
+  const price = card(py == null ? "실거래와 호가 (평당가)" : `실거래와 호가 (${py}평)`, "점은 계약일의 실거래, 회색 선과 음영은 조사일마다 나와 있던 매물의 중위 호가와 사분위 구간입니다. " + (py == null ? "평형이 섞여 있어 공급면적 3.3㎡당 가격으로 그립니다. 평형을 고르면 실제 가격으로 바뀝니다." : ""),
+    h("div", { class: "key" }, h("span", {}, h("i", { class: "sw", style: { background: color, borderRadius: "50%" } }), "실거래"), h("span", {}, h("i", { class: "sw", style: { border: `2px solid ${color}`, borderRadius: "50%" } }), "직거래"), h("span", {}, h("b", { class: "mut" }, "×"), "해제된 거래"), h("span", {}, h("i", { class: "sw", style: { background: "var(--ink2)", height: "3px" } }), "중위 호가")),
+    plot(n => tradeChart(n, ts, ask, { months: S.span, key, fmt, color })));
+  price.querySelector("header").append(span);
+  return [
+    h("div", { class: "row", style: { marginBottom: "12px" }, role: "group", "aria-label": "단지 선택" }, CX.map(c => h("button", { class: "chip", type: "button", "aria-pressed": String(c === cx), onclick: () => { S.pk = null; location.hash = "#/trades/" + c; } }, sw(c), " ", cxName(c)))),
+    h("div", { class: "row", style: { marginBottom: "16px" }, role: "group", "aria-label": "평형 선택" }, [null, ...pys].map(p => h("button", { class: "chip", type: "button", "aria-pressed": String(p === py), onclick: () => { S.pk = p; render(); } }, p == null ? "전체 평형" : p + "평"))),
+    ...bulkNote(bulks([cx], ["A1"], PERIODS.slice(-1))),
+    !all.length && h("div", { class: "note warn" }, `${cxName(cx)}의 실거래가 없습니다. config/trade_areas.json의 단지 대응표에 이 단지가 있는지 확인하세요.`),
+    h("div", { class: "tiles" },
+      tile("최근 실거래", last ? eok(last.p) : "—", last ? [last.d, py == null && last.py && last.py + "평", tFloor(last)].filter(Boolean).join(" · ") : "거래 없음"),
+      tile("시세 기준", ref ? eok(rnd(ref.p)) : "—", py == null ? "평형을 고르면 나옵니다" : ref ? `${ref.from}~${ref.to} ${ref.n}건 중위` : "최근 1년 거래 3건 미만"),
+      tile("호가 괴리율", g ? signed(g.v * 100, x => x.toFixed(1)) + "%" : "—", g ? `물건 ${g.all}건 중 ${g.n}건 비교` : "비교할 거래나 물건 부족", g && tone(g.v)),
+      tile("월평균 거래", pc.m.toFixed(1) + "건", `${ym(pc.from)}~${ym(pc.to)} ${pc.n}건`),
+      tile("소진 개월수", leftTxt(pc), pc.left ? `매물 ${bandTxt(band(us))}건 ÷ 월평균 거래` : us.length ? "6개월 거래 3건 미만" : "매물 없음")),
+    price,
+    card("월별 거래량", `계약월 기준이고 해제된 거래${off ? ` ${off}건은` : "는"} 뺐습니다. 신고 기한이 계약 후 30일이라 옅은 막대(집계 중)는 더 늘 수 있습니다.`, plot(n => tradeVolume(n, ts, { months: S.span, color }))),
+    card("단지 비교", GAP_HELP + " 소진 개월수는 지금 매물을 신고가 끝난 최근 6개월의 월평균 거래로 나눈 값입니다. 모든 평형을 합쳤고, 행을 누르면 그 단지를 봅니다.", table([
+      { t: "단지", l: 1, v: r => [sw(r.cx), cxName(r.cx)] }, { t: "최근 1년 거래", v: r => r.y + "건" }, { t: "월평균 (6개월)", v: r => r.pc.m.toFixed(1) + "건" }, { t: "소진 개월수", v: r => leftTxt(r.pc) }, { t: "호가 괴리율", v: r => gapTxt(r.g) },
+      { t: "최근 실거래", v: r => r.last ? `${eok(r.last.p)} (${[r.last.py && r.last.py + "평", r.last.d].filter(Boolean).join(", ")})` : "—" }], cmp, { go: r => { S.pk = null; location.hash = "#/trades/" + r.cx; } })),
+    card("거래 내역", `${num(ts.length)}건 · 국토교통부 실거래가, ${D.trades.at.slice(0, 10)} 수집. 동은 등기가 끝난 거래만 공개됩니다.`, ts.length ? table([
+      { t: "계약일", l: 1, v: t => t.d }, { t: "평형", v: t => t.py ? t.py + "평" : "—" }, { t: "전용", v: t => t.ex + "㎡" }, { t: "동·층", v: tFloor }, { t: "실거래가", v: t => t.off ? h("s", { class: "mut" }, eok(t.p)) : h("b", {}, eok(t.p)) }, { t: "평당", v: t => t.ppy ? num(t.ppy) + "만" : "—" },
+      { t: "상태", l: 1, v: t => [t.off && h("span", { class: "tag", style: { color: "var(--warn)" } }, "해제 " + (t.offd || "")), t.direct && h("span", { class: "tag" }, "직거래"), !t.off && t.reg && h("span", { class: "mut" }, "등기 " + t.reg)].filter(Boolean) }], ts, { tall: ts.length > 12 }) : emptyList("거래가 없습니다."))].filter(Boolean);
+}
 
 /* ── 매물 구조 ── */
 function pageStructure() {

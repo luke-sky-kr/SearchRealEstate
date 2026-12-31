@@ -85,6 +85,40 @@ def floor_band(target, total):
     return "저층" if r <= 1/3 else ("중층" if r <= 2/3 else "고층")
 
 
+AREA_TOL = 0.3          # 실거래 전용면적을 매물 타입에 붙일 때 허용 오차 (㎡)
+
+
+def load_trades(con, amap, pyeong):
+    """관심 단지 매매 실거래. 평형은 전용면적이 가장 가까운 매물 타입의 군집을 따른다.
+
+    실거래에는 공급면적이 없어 따로 묶으면 매물과 평형이 어긋난다. 매물로 나온 적 없는
+    면적은 평형을 비워 둔다. 다시 받았을 때 응답에서 사라진 거래(같은 구·계약월의 최신
+    수집보다 last_seen_at이 오래된 행)는 뺀다."""
+    if not con.execute("SELECT 1 FROM sqlite_master WHERE name='trades'").fetchone():
+        return {"at": None, "rows": []}
+    rows = con.execute("""
+        SELECT * FROM (SELECT *, MAX(last_seen_at) OVER
+                         (PARTITION BY lawd_cd, substr(deal_date, 1, 7)) AS unit_at FROM trades)
+        WHERE complex_no IS NOT NULL AND last_seen_at = unit_at
+        ORDER BY deal_date DESC, trade_id""").fetchall()
+    out = []
+    for r in rows:
+        cx, near = r["complex_no"], None
+        if amap.get(r["complex_no"]):
+            near = min(amap[cx], key=lambda k: abs(k[0] - r["area_exclusive"]))
+            if abs(near[0] - r["area_exclusive"]) > AREA_TOL:
+                near = None
+        out.append({
+            "cx": cx, "d": r["deal_date"], "ex": r["area_exclusive"], "fl": r["floor"],
+            "p": r["price_krw"], "dong": r["building"],
+            "py": pyeong.get((cx, amap[cx][near])) if near else None,
+            "sup": near[1] if near else None,
+            "direct": r["deal_method"] == "직거래",
+            "off": bool(r["canceled"]), "offd": r["canceled_date"], "reg": r["registered_date"],
+        })
+    return {"at": con.execute("SELECT MAX(last_seen_at) FROM trades").fetchone()[0], "rows": out}
+
+
 def build(db=DB):
     con = sqlite3.connect(db)
     con.row_factory = sqlite3.Row
@@ -211,6 +245,7 @@ def build(db=DB):
         "realtorKey": rkey,
         "units": units,
         "integrity": integrity,
+        "trades": load_trades(con, amap, pyeong),
         # 평형 키는 단지마다 따로다 — "단지번호|대표전용면적"
         "pyeongByKey": {f"{cx}|{round(rep, 1)}": v for (cx, rep), v in pyeong.items()},
         "areaTypes": {f"{cx}|{round(rep, 1)}": sorted(v)
