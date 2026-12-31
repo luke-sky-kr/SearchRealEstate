@@ -80,7 +80,7 @@ scripts/backup.py         DB(최근 4개)·수집 원본·판정 JSON을 OneDriv
 dashboard/template.html   대시보드 앱 본체 (여기를 고친다. index.html은 생성물)
 scripts/supplement.py     새 단지 하나만 받아 최신 스냅샷에 합치는 보강 조사
 scripts/drop_snapshot.py  최신 스냅샷 하나를 지운다 (조사 대체용)
-scripts/collect_trades.py 국토부 매매 실거래가 → trades. 전월세는 받지 않는다 (인증키는 config/data_go_kr.key, git 제외. run_all에는 아직 안 붙음)
+scripts/collect_trades.py 국토부 매매 실거래가 → trades. 전월세는 받지 않는다 (인증키는 config/data_go_kr.key, git 제외)
 config/trade_areas.json   실거래를 받을 구·법정동 + 단지 대응표(네이버 단지번호 → 국토부 aptSeq)
 config/complexes.json     조사 대상 단지 목록 (앱의 단지 관리가 고친다)
 app/server.py             데스크톱 앱 서버 (127.0.0.1:8765, 표준 라이브러리만)
@@ -90,8 +90,9 @@ run_all.py                조사 1회를 끝까지 돌리는 오케스트레이�
 data/monitor.db           SQLite
 ```
 
-파이프라인: `collect → ingest → dedup → (AI 판정) → dedup apply → integrity → link → dashboard → backup`
+파이프라인: `collect → ingest → dedup → (AI 판정) → dedup apply → integrity → link → trades → dashboard → backup`
 평소에는 `python3 run_all.py` 한 줄이면 된다.
+실거래 갱신(최근 6개월)은 실패해도 조사를 실패로 치지 않고 경고만 낸다 — 나중에 `python3 scripts/collect_trades.py`로 다시 받으면 된다.
 
 **조사는 사용자가 지시할 때만 돈다.** 예약 스케줄러는 쓰지 않는다(2026-08-29 폐기).
 이 노트북은 Modern Standby 전용이라 예약 시각에 깨어 있을지를 통제할 수 없고,

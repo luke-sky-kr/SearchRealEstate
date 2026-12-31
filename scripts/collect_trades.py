@@ -234,9 +234,10 @@ def probe(key):
     return bool(items) and not missing
 
 
-def collect(key, months, con, log=print):
+def collect(key, months, con, log=print, give_up=None):
+    """give_up=n이면 n묶음이 연달아 실패할 때 멈춘다 (서버 장애에 오래 붙잡히지 않게)."""
     areas, seq2cx = load_config()
-    failed, n_new, n_all = [], 0, 0
+    failed, streak, n_new, n_all = [], 0, 0, 0
     for lawd, area in areas.items():
         dongs = set(area["dongs"])
         for ym in recent_months(months):
@@ -256,12 +257,32 @@ def collect(key, months, con, log=print):
                     raise SystemExit(f"{tag}: {e}\n여기까지 받은 것은 저장돼 있습니다.")
                 log(f"  {tag}: 실패 — {e}")
                 failed.append(tag)
+                streak += 1
+                if give_up and streak >= give_up:
+                    raise SystemExit(f"{streak}묶음이 연달아 실패해 멈췄습니다. 마지막 오류: {e}")
                 continue
+            streak = 0
             n_new += new
             n_all += len(rows)
             log(f"  {tag}: 구 전체 {len(items)}건 중 관심 동 {len(rows)}건 (신규 {new})")
     log(f"완료: {n_all}건 확인, 신규 {n_new}건, 단지 재연결 {relink(con, seq2cx)}건, 실패 {len(failed)}개월")
     return not failed
+
+
+def refresh(months=6):
+    """run_all.py용. 최근 계약월을 다시 받는다. 문제가 있으면 RuntimeError —
+    SystemExit을 그대로 흘리면 매물 조사까지 중단된다."""
+    try:
+        key = load_key()
+        con = sqlite3.connect(DB, timeout=30)
+        try:
+            ok = collect(key, months, con, give_up=2)
+        finally:
+            con.close()
+    except SystemExit as e:
+        raise RuntimeError(str(e)) from None
+    if not ok:
+        raise RuntimeError("일부 계약월을 받지 못했습니다")
 
 
 def main():

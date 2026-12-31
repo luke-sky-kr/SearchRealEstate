@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""조사 1회를 끝까지 돌린다: 수집 → 적재 → dedup → 정합성 → 스냅샷 연결 → 대시보드 → 백업.
+"""조사 1회를 끝까지 돌린다: 수집 → 적재 → dedup → 정합성 → 스냅샷 연결 → 실거래 → 대시보드 → 백업.
 
 이 프로젝트의 시간축은 **조사일**이다. 등록일 기준으로 물량을 세면 팔리거나
 내린 매물이 응답에서 빠지는 탓에 언제나 조사일에 가까운 쪽이 많아 보인다.
@@ -19,7 +19,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 sys.path.insert(0, os.path.join(HERE, "scripts"))
 
-import collect_naver, ingest, dedup, integrity, link_snapshots, build_dashboard, backup
+import collect_naver, ingest, dedup, integrity, link_snapshots, collect_trades, build_dashboard, backup
 
 
 def latest_dir():
@@ -59,26 +59,35 @@ def main(argv):
         snap_dir = latest_dir()
         print(f"수집 건너뜀 — 최신 폴더 사용: {snap_dir}")
     else:
-        step(1, 7, "매물 수집 (네이버)")
+        step(1, 8, "매물 수집 (네이버)")
         snap_dir = collect_naver.main()
 
     t0 = time.time()
-    step(2, 7, "DB 적재")
+    step(2, 8, "DB 적재")
     sid = ingest.ingest(snap_dir, note or os.path.basename(snap_dir))
 
-    step(3, 7, "중복 판정 (네이버 묶음 + 자체 2차 병합)")
+    step(3, 8, "중복 판정 (네이버 묶음 + 자체 2차 병합)")
     dedup.run(sid)
 
-    step(4, 7, "정합성 진단")
+    step(4, 8, "정합성 진단")
     status = integrity.run(sid, os.path.join(snap_dir, "counts.json"))
 
-    step(5, 7, "조사일 간 물건 연결")
+    step(5, 8, "조사일 간 물건 연결")
     link_snapshots.run()
 
-    step(6, 7, "대시보드 생성")
+    step(6, 8, "매매 실거래 갱신 (국토교통부)")
+    # 실거래는 나중에 다시 받을 수 있다. 실패해도 조사는 계속하고 끝에 알린다.
+    trades_err = None
+    try:
+        collect_trades.refresh()
+    except Exception as e:
+        trades_err = e
+        print(f"⚠ 실거래 갱신 실패 — 이전에 받은 실거래로 계속합니다: {e}")
+
+    step(7, 8, "대시보드 생성")
     build_dashboard.main()
 
-    step(7, 7, "백업 (OneDrive)")
+    step(8, 8, "백업 (OneDrive)")
     # 백업 실패로 조사 자체를 실패 처리하지는 않는다 — DB에는 이미 들어갔다. 대신 크게 알린다.
     backup_err = None
     try:
@@ -92,6 +101,8 @@ def main(argv):
     if status == "missing":
         print("⚠ 수집 누락이 있습니다. 물량 수치를 쓰기 전에 수집기를 점검하세요.")
     print(f"대시보드: {os.path.join(HERE, 'dashboard', 'index.html')}")
+    if trades_err:
+        print(f"⚠ 실거래 갱신 실패: {trades_err} — python3 scripts/collect_trades.py 로 다시 시도하세요.")
     if backup_err:
         print(f"⚠ 백업 실패: {backup_err} — python3 scripts/backup.py 로 다시 시도하세요.")
     return 0 if status != "missing" else 1

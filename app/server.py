@@ -110,7 +110,7 @@ class Survey:
     def _replace(self, run_all):
         """최근 조사 대체. 새 수집이 끝까지 성공한 뒤에만 옛 조사를 지운다 —
         먼저 지우면 수집이 막혔을 때 다시 받을 수 없는 조사일을 잃는다."""
-        self.log("[1/7] 매물 수집 (네이버) — 성공하면 최근 조사를 대체합니다")
+        self.log("[1/8] 매물 수집 (네이버) — 성공하면 최근 조사를 대체합니다")
         code = self._exec([sys.executable, "-u", os.path.join(ROOT, "collect_naver.py")])
         if code:
             self.log("수집에 실패해 최근 조사는 그대로 두었습니다.")
