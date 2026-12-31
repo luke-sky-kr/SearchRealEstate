@@ -47,7 +47,7 @@ function offline(msg) { $("offline").hidden = !msg; $("offline").textContent = m
 function toast(msg) { const t = h("div", { class: "toast" }, msg); $("toasts").append(t); setTimeout(() => t.remove(), 5000); }
 
 /* ── 모델 ── */
-let D = null, STATUS = null, CX = [], COLOR = {}, SN = [], LI = -1, IDX, BYUID, LEAVES, FLOW, WATCH = new Set();
+let D = null, STATUS = null, CX = [], COLOR = {}, SN = [], LI = -1, IDX, BYUID, LEAVES, FLOW, PERIODS = [], WATCH = new Set();
 const cxName = cx => D.complexes[cx] || cx;
 const cxColor = cx => COLOR[cx] || "var(--muted)";
 const covered = (i, cx) => i >= 0 && (D.coverage[SN[i].id] || []).includes(cx);
@@ -63,7 +63,7 @@ function setData(d) {
   Object.keys(d.complexes).sort((a, b) => String(d.addedAt[a] || "").localeCompare(String(d.addedAt[b] || ""))
     || cxName(a).localeCompare(cxName(b), "ko")).forEach((c, i) => { if (i < 8) COLOR[c] = `var(--s${i + 1})`; });
   const at = new Map(SN.map((s, i) => [s.id, i]));
-  IDX = new Map(); BYUID = new Map(); LEAVES = new Map(); FLOW = new Map();
+  IDX = new Map(); BYUID = new Map(); LEAVES = new Map(); FLOW = new Map(); PERIODS = periods();
   for (const u of d.units) {
     u.i = at.get(u.sid); u.ppy = u.p && u.sup ? u.p / (u.sup / PY) : null;
     u.lk = [u.cx, u.dong, u.pk, u.ty, u.fb].join("\u001f");
@@ -83,27 +83,40 @@ function setData(d) {
   }
 }
 const at = (i, tt) => IDX.get(i + tt) || [];
+/* 조사 간격이 들쭉날쭉하면 신규·소멸·인하는 간격이 긴 쪽이 저절로 커진다. 그래서 흐름의
+   '추세'는 구간의 길이로 나눠 7일당으로 읽는다. 다만 몇 분~이틀짜리 구간을 7일로 늘리면
+   한두 건이 수백 건으로 부풀므로, MIN_GAP보다 짧은 조사는 건너뛰고 양 끝 조사를 직접 비교한다. */
+const WEEK = 7 * DAY, MIN_GAP = 3 * DAY;
+function periods() {
+  const a = []; SN.forEach((s, i) => { if (!a.length || s.t - SN[a.at(-1)].t >= MIN_GAP) a.push(i); });
+  // 마지막 조사가 직전 끝점에 너무 가까우면 마지막 구간을 최신 조사까지 늘린다.
+  if (LI > 0 && a.at(-1) !== LI) a.length > 1 ? a[a.length - 1] = LI : a.push(LI);
+  return a.slice(1).map((i, k) => ({ j: a[k], i, days: (SN[i].t - SN[a[k]].t) / DAY })).filter(p => p.days * DAY >= MIN_GAP);
+}
+const perWeek = (n, days) => n * 7 / days;                      // 건수: 비례 환산
+const rateWeek = (r, days) => 1 - (1 - r) ** (7 / days);        // 비율: 100%를 넘지 않는 복리 환산
+const dayN = d => (d < 1 ? "1일 미만" : Math.round(d) + "일");
 /* 직전 조사 대비 흐름. 필터 없이 전체에서 판정하고 나서 거른다 — 먼저 거르면
    층 표기가 바뀐 같은 물건이 필터 경계를 넘으며 신규·소멸로 잘못 찍힌다. */
-function rawFlow(i, tt) {
-  const k = i + tt; if (FLOW.has(k)) return FLOW.get(k);
+function rawFlow(i, tt, j = i - 1) {        // j = 비교 기준 조사. 기본은 직전 조사
+  const k = `${j}>${i}${tt}`; if (FLOW.has(k)) return FLOW.get(k);
   const f = { kept: [], neu: [], gone: [], enter: [], regroup: [], base: [] }, cur = at(i, tt);
   if (i <= 0) f.base = cur;
   else {
-    const prev = at(i - 1, tt), pm = new Map(prev.map(u => [u.uid, u])), alive = new Set(cur.map(u => u.uid));
-    const rg = new Set(D.regroup[SN[i].id] || []);
+    const prev = at(j, tt), pm = new Map(prev.map(u => [u.uid, u])), alive = new Set(cur.map(u => u.uid));
+    const rg = new Set(SN.slice(j + 1, i + 1).flatMap(s => D.regroup[s.id] || []));
     for (const u of cur) {
       const m = pm.get(u.uid);
       if (m) f.kept.push({ u, m, d: u.p != null && m.p != null ? u.p - m.p : null });
       else if (rg.has(u.uid)) f.regroup.push(u);
-      else (covered(i - 1, u.cx) ? f.neu : f.enter).push(u);
+      else (covered(j, u.cx) ? f.neu : f.enter).push(u);
     }
     f.gone = prev.filter(u => !alive.has(u.uid) && covered(i, u.cx) && !rg.has(u.uid));
   }
   FLOW.set(k, f); return f;
 }
-function flow(i, tt, ok = shown) {
-  const f = rawFlow(i, tt);
+function flow(i, tt, ok = shown, j = i - 1) {
+  const f = rawFlow(i, tt, j);
   return { kept: f.kept.filter(x => ok(x.u)), neu: f.neu.filter(ok), gone: f.gone.filter(ok), enter: f.enter.filter(ok), regroup: f.regroup.filter(ok) };
 }
 

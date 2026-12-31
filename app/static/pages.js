@@ -8,7 +8,15 @@ const points = (cx, tt, ok, f) => SN.map((_, i) => covered(i, cx) ? f(sel(i, tt,
 const volPts = (cx, tt, ok) => points(cx, tt, ok, us => { const b = band(us) || { lo: 0, hi: 0 }; return { y: (b.lo + b.hi) / 2, ...b }; });
 const quartPts = (cx, tt, ok, key) => points(cx, tt, ok, us => { const v = sorted(us.map(u => u[key])); return v.length < 3 ? null : { y: quant(v, .5), lo: quant(v, .25), hi: quant(v, .75), n: v.length }; });
 function cuts(f) { const k = f.kept.filter(x => x.d != null); return { n: k.length, down: k.filter(x => x.d < 0).length, up: k.filter(x => x.d > 0).length }; }
-const cutPts = (cx, tt, ok) => SN.map((_, i) => { if (!i || !covered(i, cx) || !covered(i - 1, cx)) return null; const c = cuts(flow(i, tt, only(cx, ok))); return c.n < 10 ? null : { y: c.down / c.n, ...c }; });
+/* 인하율은 두 조사 사이가 길수록 커지므로 구간 길이로 나눠 7일 기준으로 맞춘다. */
+function cutPts(cx, tt, ok) {
+  const out = SN.map(() => undefined);
+  for (const { j, i, days } of PERIODS) {
+    out[i] = null; if (!covered(i, cx) || !covered(j, cx)) continue;
+    const c = cuts(flow(i, tt, only(cx, ok), j)); if (c.n >= 10) out[i] = { y: rateWeek(c.down / c.n, days), days, ...c };
+  }
+  return out;
+}
 /* 동일 물건 호가지수: 두 조사에 모두 있는 물건의 평균 변동률만 이어 붙인다. 매물 구성이
    바뀌어 중위 호가가 출렁이는 효과가 없다. ±20%를 넘는 변동은 오기·재등록으로 보고 뺀다. */
 function idxPts(cx, tt, ok) {
@@ -38,8 +46,8 @@ const drawLater = [];                    // 폭을 알아야 그릴 수 있어 �
 function plot(fn) { const n = h("div"); drawLater.push(() => fn(n)); return n; }
 const facets = fn => tts().map(tt => h("div", { class: "facet" }, S.tt === "both" && h("h3", {}, TT[tt]), plot(n => fn(n, tt))));
 const cxSeries = f => vis().map(cx => ({ name: cxName(cx), color: cxColor(cx), pts: f(cx) }));
-const flowRows = (tt, cxs, ok) => SN.map((_, i) => cxs.map(cx => { const f = flow(i, tt, only(cx, ok)); return { cx, neu: f.neu.length, gone: f.gone.length, enter: f.enter.length }; }));
-const enterNote = rows => { const e = rows.flatMap((r, i) => r.filter(x => x.enter).map(x => `${md(SN[i].day)} ${cxName(x.cx)} ${x.enter}건`)); return e.length ? h("p", { class: "sub" }, `조사 편입(신규에서 제외): ${e.join(" · ")}`) : null; };
+const flowRows = (tt, cxs, ok) => PERIODS.map(p => ({ ...p, r: cxs.map(cx => { const f = flow(p.i, tt, only(cx, ok), p.j); return { cx, neu: f.neu.length, gone: f.gone.length, enter: f.enter.length }; }) }));
+const enterNote = rows => { const e = rows.flatMap(p => p.r.filter(x => x.enter).map(x => `${md(SN[p.i].day)} ${cxName(x.cx)} ${x.enter}건`)); return e.length ? h("p", { class: "sub" }, `조사 편입(신규에서 제외): ${e.join(" · ")}`) : null; };
 function star(u) {
   const b = h("button", { class: "star" + (WATCH.has(u.uid) ? " on" : ""), type: "button", "aria-label": "관심 물건", "aria-pressed": String(WATCH.has(u.uid)), onclick: async e => {
     e.stopPropagation(); const add = !WATCH.has(u.uid); add ? WATCH.add(u.uid) : WATCH.delete(u.uid);
@@ -60,31 +68,36 @@ function pageOverview() {
   const T = tts(), us = T.flatMap(t => sel(LI, t)), fs = T.map(t => flow(LI, t)), F = k => fs.flatMap(f => f[k]);
   const neu = F("neu").length, gone = F("gone").length, enter = F("enter").length, c = cuts({ kept: F("kept") }), cheap = us.filter(u => u.cheap).sort((a, b) => a.vs - b.vs);
   const down = F("kept").filter(x => x.d < 0).sort((a, b) => a.d / a.m.p - b.d / b.m.p);
-  const days = LI ? Math.round((SN[LI].t - SN[LI - 1].t) / DAY) : 0;
+  const days = dayN(LI ? (SN[LI].t - SN[LI - 1].t) / DAY : 0);
+  // 시그널과 인하율은 마지막 비교 구간(3일 이상)을 7일 기준으로 환산해 판정한다.
+  const P = PERIODS.at(-1), wk = P && P.j !== LI - 1 ? `${md(SN[P.j].day)} 이후 ` : "";
+  // 지수 비교는 '몇 회 전'이 아니라 4주 전에 가장 가까운 조사와 한다.
+  const past = SN.reduce((a, s, i) => Math.abs(SN[LI].t - s.t - 4 * WEEK) < Math.abs(SN[LI].t - SN[a].t - 4 * WEEK) ? i : a, 0), pastDays = Math.round((SN[LI].t - SN[past].t) / DAY);
+  const from = SN.findIndex(s => s.t >= SN[LI].t - 12 * WEEK - DAY), ts = SN.slice(from).map(s => s.t);
   const rows = vis().flatMap(cx => T.map(tt => {
-    const u = sel(LI, tt, only(cx)), f = flow(LI, tt, only(cx)), k = cuts(f), v = volPts(cx, tt, shown);
-    return { cx, tt, b: band(u), net: f.enter.length ? null : f.neu.length - f.gone.length, neu: f.neu.length, gone: f.gone.length, k, med: median(u.map(x => x.p)), ppy: median(u.map(x => x.ppy)), v, ix: idxPts(cx, tt, shown) };
+    const u = sel(LI, tt, only(cx)), f = flow(LI, tt, only(cx)), g = P && flow(P.i, tt, only(cx), P.j), k = g ? cuts(g) : { n: 0, down: 0, up: 0 }, v = volPts(cx, tt, shown);
+    return { cx, tt, b: band(u), net: f.enter.length ? null : f.neu.length - f.gone.length, pn: g && !g.enter.length ? { neu: g.neu.length, gone: g.gone.length } : null, kw: k.n >= 10 ? rateWeek(k.down / k.n, P.days) : null, k, med: median(u.map(x => x.p)), ppy: median(u.map(x => x.ppy)), v, ix: idxPts(cx, tt, shown) };
   })).filter(r => r.b);
   const sig = [];
   for (const r of rows) {
-    const nm = `${cxName(r.cx)} ${TT[r.tt]}`, base = r.b.lo - (r.net || 0);
-    if (r.net && Math.abs(r.net) >= 3 && base > 0 && Math.abs(r.net / base) >= .05) sig.push([Math.abs(r.net / base) * 3, r.cx, `${nm} 매물 순${r.net > 0 ? "증" : "감"} ${Math.abs(r.net)}건`, `직전 대비 ${pct(Math.abs(r.net / base), 0)} ${r.net > 0 ? "늘었습니다" : "줄었습니다"} (신규 ${r.neu}, 소멸 ${r.gone})`]);
-    if (r.k.n >= 10 && r.k.down / r.k.n >= .1) sig.push([r.k.down / r.k.n * 3, r.cx, `${nm} 호가 인하 ${pct(r.k.down / r.k.n, 0)}`, `이어진 물건 ${r.k.n}건 중 ${r.k.down}건이 내리고 ${r.k.up}건이 올렸습니다`]);
-    const p = r.ix[LI - 4], q = r.ix[LI]; if (p && q && Math.abs(q.y / p.y - 1) >= .01) sig.push([Math.abs(q.y / p.y - 1) * 20, r.cx, `${nm} 호가지수 ${signed((q.y / p.y - 1) * 100, x => x.toFixed(1))}%`, "최근 4회 조사 동안 같은 물건끼리 비교한 값입니다"]);
+    const nm = `${cxName(r.cx)} ${TT[r.tt]}`, net = r.pn ? r.pn.neu - r.pn.gone : 0, base = r.b.lo - net, nw = net && base > 0 ? perWeek(net / base, P.days) : 0;
+    if (Math.abs(net) >= 3 && Math.abs(nw) >= .05) sig.push([Math.abs(nw) * 3, r.cx, `${nm} 매물 순${net > 0 ? "증" : "감"} ${Math.abs(net)}건`, `${wk}${dayN(P.days)} 동안 ${pct(Math.abs(net / base), 0)} ${net > 0 ? "늘었습니다" : "줄었습니다"}. 7일당 ${pct(Math.abs(nw), 0)} (신규 ${r.pn.neu}, 소멸 ${r.pn.gone})`]);
+    if (r.kw >= .1) sig.push([r.kw * 3, r.cx, `${nm} 호가 인하 7일당 ${pct(r.kw, 0)}`, `${wk}${dayN(P.days)} 동안 이어진 물건 ${r.k.n}건 중 ${r.k.down}건이 내리고 ${r.k.up}건이 올렸습니다`]);
+    const p = r.ix[past], q = r.ix[LI]; if (pastDays >= 14 && p && q && Math.abs(q.y / p.y - 1) >= .01) sig.push([Math.abs(q.y / p.y - 1) * 20, r.cx, `${nm} 호가지수 ${signed((q.y / p.y - 1) * 100, x => x.toFixed(1))}%`, `최근 ${pastDays}일 동안 같은 물건끼리 비교한 값입니다`]);
   }
   sig.sort((a, b) => b[0] - a[0]);
   return [
     h("div", { class: "tiles" },
       tile("물건 수", bandTxt(band(us)), "자체 병합 하한–네이버 묶음 상한"),
-      tile(`순증감 (${days}일)`, signed(neu - gone), `신규 ${neu} · 소멸 ${gone}${enter ? ` · 편입 ${enter} 제외` : ""}`, tone(neu - gone)),
-      tile("호가 인하", c.n ? pct(c.down / c.n) : "—", `이어진 ${num(c.n)}건 중 ${c.down}건`),
-      tile("호가 인상", c.n ? pct(c.up / c.n) : "—", `이어진 ${num(c.n)}건 중 ${c.up}건`),
+      tile(`순증감 (${days})`, signed(neu - gone), `신규 ${neu} · 소멸 ${gone}${enter ? ` · 편입 ${enter} 제외` : ""}`, tone(neu - gone)),
+      tile(`호가 인하 (${days})`, c.n ? pct(c.down / c.n) : "—", `이어진 ${num(c.n)}건 중 ${c.down}건`),
+      tile(`호가 인상 (${days})`, c.n ? pct(c.up / c.n) : "—", `이어진 ${num(c.n)}건 중 ${c.up}건`),
       tile("저가 후보", num(cheap.length), "같은 평형 중위보다 7% 이상 낮음")),
-    card("단지 비교", "행을 누르면 단지 분석으로 갑니다. 순증감에서 조사 편입과 재묶음은 뺍니다.", table([
+    card("단지 비교", "행을 누르면 단지 분석으로 갑니다. 순증감은 직전 조사 대비 실제 건수이고 조사 편입과 재묶음은 뺍니다. 인하율은 조사 간격이 달라도 비교할 수 있게 7일 기준으로 환산했습니다.", table([
       { t: "단지", l: 1, v: r => [sw(r.cx), cxName(r.cx)] }, ...(S.tt === "both" ? [{ t: "거래", l: 1, v: r => TT[r.tt] }] : []),
-      { t: "물건 수", v: r => bandTxt(r.b) }, { t: "순증감", v: r => r.net == null ? h("span", { class: "mut" }, "편입") : h("span", { class: tone(r.net) }, signed(r.net)) },
-      { t: "인하율", v: r => r.k.n >= 10 ? pct(r.k.down / r.k.n, 0) : "—" }, { t: "중위 호가", v: r => eok(r.med && Math.round(r.med / 100) * 100) }, { t: "평당 호가", v: r => r.ppy ? num(r.ppy) + "만" : "—" },
-      { t: "물량 추이 (12회)", v: r => spark(r.v.slice(-12).map(p => p && p.y), cxColor(r.cx)) }], rows, { go: r => { S.cx = r.cx; S.pk = null; location.hash = "#/complex/" + r.cx; } })),
+      { t: "물건 수", v: r => bandTxt(r.b) }, { t: `순증감 (${days})`, v: r => r.net == null ? h("span", { class: "mut" }, "편입") : h("span", { class: tone(r.net) }, signed(r.net)) },
+      { t: "인하율 (7일당)", v: r => pct(r.kw, 0) }, { t: "중위 호가", v: r => eok(r.med && Math.round(r.med / 100) * 100) }, { t: "평당 호가", v: r => r.ppy ? num(r.ppy) + "만" : "—" },
+      { t: "물량 추이 (12주)", v: r => spark(r.v.slice(from).map(p => p && p.y), ts, cxColor(r.cx)) }], rows, { go: r => { S.cx = r.cx; S.pk = null; location.hash = "#/complex/" + r.cx; } })),
     h("div", { class: "grid2" },
       card("이번 조사 시그널", null, sig.length ? h("ul", { class: "list" }, sig.slice(0, 7).map(s => h("li", {}, sw(s[1]), h("div", { class: "g" }, h("b", {}, s[2]), h("small", {}, s[3]))))) : emptyList("눈에 띄는 변화가 없습니다.")),
       card("호가 인하 폭 상위", null, down.length ? h("ul", { class: "list" }, down.slice(0, 7).map(x => unitItem(x.u, [h("b", {}, eok(x.u.p)), h("div", { class: "down" }, `${signed(x.d, eok)} (${pct(x.d / x.m.p)})`)]))) : emptyList("호가를 내린 물건이 없습니다.")),
@@ -119,7 +132,7 @@ function pageComplex() {
     card("호가 추이", "조사일마다 그때 나와 있던 물건의 중위 호가와 사분위 구간입니다. " + (S.pk == null ? "평형이 섞여 있으니 평형을 골라 읽으세요." : ""), facets((n, tt) => lineChart(n, one(quartPts(cx, tt, ok, "p")), { fmt: eok, tip: p => `${eok(rnd(p.y))} (${eok(rnd(p.lo))}~${eok(rnd(p.hi))}, ${p.n}건)` }))),
     h("div", { class: "grid2" },
       card("물량 추이", "음영은 하한과 상한 사이, 선은 그 가운데 값입니다.", facets((n, tt) => lineChart(n, one(volPts(cx, tt, ok)), { zero: true, H: 220, tip: p => bandTxt(p) + "건" }))),
-      card("신규와 소멸", "위가 신규, 아래가 소멸입니다.", facets((n, tt) => { const r = flowRows(tt, [cx], ok); flowChart(n, r); const e = enterNote(r); e && n.append(e); })),
+      card("신규와 소멸", "위가 신규, 아래가 소멸입니다. 막대 폭은 실제 조사 간격, 높이는 7일당 건수입니다.", facets((n, tt) => { const r = flowRows(tt, [cx], ok); flowChart(n, r); const e = enterNote(r); e && n.append(e); })),
       card("평형별 매매와 전세", "중위 호가와 괄호 안 물건 수입니다. 전세가율은 양쪽 모두 3건 이상일 때만 냅니다. 행을 누르면 그 평형만 봅니다.", table([{ t: "평형", l: 1, v: r => r.p + "평" }, { t: "매매", v: r => r.na ? `${eok(rnd(r.s))} (${r.na})` : "—" }, { t: "전세", v: r => r.nb ? `${eok(rnd(r.j))} (${r.nb})` : "—" }, { t: "전세가율", v: r => pct(r.ratio, 0) }, { t: "차이", v: r => eok(rnd(r.gap)) }], J, { go: r => { S.pk = r.p; render(); } })),
       card("중위 대비 낮은 호가", "같은 평형 중위와 비교합니다.", top.length ? h("ul", { class: "list" }, top.map(u => unitItem(u, [h("b", {}, eok(u.p)), h("div", { class: tone(u.vs) }, pct(u.vs))]))) : emptyList("비교할 물건이 부족합니다.")),
       card("동별 물건", null, table([{ t: "동", l: 1, v: r => r[0] + "동" }, { t: "물건", v: r => r[1].length }, { t: "최저", v: r => eok(sorted(r[1].map(u => u.p))[0]) }, { t: "최고", v: r => eok(sorted(r[1].map(u => u.p)).at(-1)) }], S.tt === "both" ? [] : dong), S.tt === "both" && emptyList("매매와 전세 가격은 섞지 않습니다. 위에서 하나를 고르세요.")))];
@@ -130,8 +143,8 @@ const rnd = v => v == null ? v : Math.round(v / 100) * 100;
 const pageTrends = () => [
   card("동일 물건 호가지수", "첫 조사를 100으로 두고, 두 조사에 연달아 나온 같은 물건의 평균 호가 변동만 이어 붙입니다. 매물 구성이 바뀌는 효과가 없어 호가 방향을 가장 깨끗하게 보여줍니다. 새로 나온 매물의 가격 수준은 담지 않습니다.", facets((n, tt) => lineChart(n, cxSeries(cx => idxPts(cx, tt, shown)), { fmt: v => v.toFixed(1), H: 300, tip: p => `${p.y.toFixed(2)} (비교 ${p.n}건)` }))),
   card("물량 추이", "세로 막대는 하한과 상한 사이, 선은 가운데 값입니다. 조사하지 않은 날은 0이 아니라 빈칸입니다.", facets((n, tt) => lineChart(n, cxSeries(cx => volPts(cx, tt, shown)), { zero: true, H: 300, tip: p => bandTxt(p) + "건" }))),
-  card("신규와 소멸", "직전 조사 대비입니다. 위가 신규, 아래 옅은 막대가 소멸입니다.", facets((n, tt) => { const r = flowRows(tt, vis(), shown); flowChart(n, r); const e = enterNote(r); e && n.append(e); })),
-  card("호가 인하율", "이어진 물건 중 호가를 내린 비율입니다. 물량보다 먼저 움직이는 매도 압력 지표로 봅니다. 10건 미만이면 그리지 않습니다.", facets((n, tt) => lineChart(n, cxSeries(cx => cutPts(cx, tt, shown)), { zero: true, fmt: v => pct(v, 0), tip: p => `${pct(p.y)} (${p.down}/${p.n}건)` }))),
+  card("신규와 소멸", "위가 신규, 아래 옅은 막대가 소멸입니다. 막대 폭은 실제 조사 간격이고 높이는 7일당 건수라서, 간격이 달라도 높이끼리 비교할 수 있습니다. 3일이 안 되는 간격은 이웃 구간에 합칩니다. 실제 건수는 막대에 마우스를 올리면 나옵니다.", facets((n, tt) => { const r = flowRows(tt, vis(), shown); flowChart(n, r); const e = enterNote(r); e && n.append(e); })),
+  card("호가 인하율", "이어진 물건 중 호가를 내린 비율을 7일 기준으로 환산한 값입니다. 3일이 안 되는 간격은 이웃 구간에 합칩니다. 물량보다 먼저 움직이는 매도 압력 지표로 봅니다. 10건 미만이면 그리지 않습니다.", facets((n, tt) => lineChart(n, cxSeries(cx => cutPts(cx, tt, shown)), { zero: true, fmt: v => pct(v, 0), tip: p => `7일당 ${pct(p.y)} (${dayN(p.days)}간 ${p.down}/${p.n}건)` }))),
   card("평당 호가", "공급면적 3.3㎡당 중위 호가(만원)입니다. 평형 구성이 바뀌면 값도 바뀌니 평형을 고정하고 읽으세요.", facets((n, tt) => lineChart(n, cxSeries(cx => quartPts(cx, tt, shown, "ppy").map(p => p && { y: p.y, n: p.n })), { H: 300, tip: p => `${num(p.y)}만 (${p.n}건)` })))];
 
 /* ── 매물 구조 ── */

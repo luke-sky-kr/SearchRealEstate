@@ -18,18 +18,30 @@ function ticks(lo, hi, n = 4) {
 const wide = host => Math.max(260, host.clientWidth || 800);
 const md = s => +s.slice(5, 7) + "/" + +s.slice(8, 10);
 
+/* 조사일 축은 회차가 아니라 실제 시각에 비례한다. 모든 추이 차트가 이 두 함수를 함께 쓴다. */
+function dateX(W, L, R) { const t0 = SN[0].t, t1 = SN[LI].t; return i => t1 === t0 ? (L + W - R) / 2 : L + 6 + (SN[i].t - t0) / (t1 - t0) * (W - L - R - 12); }
+function dateAxis(s, X, H, B) {               // 눈금은 조사마다, 날짜 글자는 겹치지 않는 것만
+  let last = Infinity;
+  for (let i = LI; i >= 0; i--) {
+    s.append(sv("line", { x1: X(i), x2: X(i), y1: H - B, y2: H - B + 4, stroke: "var(--axis)" }));
+    if (last - X(i) > 46) { s.append(txt(X(i), H - 6, md(SN[i].day))); last = X(i); }
+  }
+}
+
 /* 조사일 축 선 차트. 안 훑은 조사일(null)은 0이 아니라 결측이라 선을 끊는다.
-   series: [{name,color,pts:[{y,lo?,hi?,n?}|null]}] — pts[i]는 조사일 i */
+   series: [{name,color,pts:[{y,lo?,hi?,n?}|null]}] — pts[i]는 조사일 i.
+   null = 결측(선을 끊는다), undefined = 구간 비교에서 건너뛴 조사(선을 잇는다) */
 function lineChart(host, series, o = {}) {
   series = series.filter(s => s.pts.some(Boolean));
   if (!series.length) return host.append(h("div", { class: "empty" }, o.empty || "선택한 범위에 그릴 값이 없습니다."));
   const W = wide(host), H = o.H || 270, multi = series.length > 1, L = 54, R = multi ? 118 : 18, T = 10, B = 24, fmt = o.fmt || num;
   const vals = series.flatMap(s => s.pts.filter(Boolean).flatMap(p => [p.lo ?? p.y, p.hi ?? p.y, p.y]));
   const yt = ticks(o.zero ? 0 : Math.min(...vals), Math.max(...vals)), y0 = yt[0], y1 = yt.at(-1);
-  const t0 = SN[0].t, t1 = SN[LI].t, X = i => t1 === t0 ? (L + W - R) / 2 : L + 6 + (SN[i].t - t0) / (t1 - t0) * (W - L - R - 12), Y = v => T + (1 - (v - y0) / (y1 - y0)) * (H - T - B);
+  const X = dateX(W, L, R), Y = v => T + (1 - (v - y0) / (y1 - y0)) * (H - T - B);
   const s = sv("svg", { class: "ch", viewBox: `0 0 ${W} ${H}`, height: H, role: "img", "aria-label": o.label || "추이 차트" });
   for (const v of yt) s.append(sv("line", { x1: L, x2: W - R, y1: Y(v), y2: Y(v), stroke: "var(--grid)" }), txt(L - 8, Y(v) + 4, fmt(v), { "text-anchor": "end" }));
-  let last = Infinity; for (let i = LI; i >= 0; i--) if (last - X(i) > 46) { s.append(txt(X(i), H - 6, md(SN[i].day))); last = X(i); }
+  dateAxis(s, X, H, B);
+  const used = SN.map((_, i) => i).filter(i => series.some(g => g.pts[i] !== undefined));
   for (const g of series) {
     if (g.pts.some(p => p && p.hi != null)) {
       if (!multi) {
@@ -49,36 +61,37 @@ function lineChart(host, series, o = {}) {
   }
   const cr = sv("line", { y1: T, y2: H - B, stroke: "var(--axis)", visibility: "hidden" }), hit = sv("rect", { x: L, y: 0, width: W - L - R, height: H, fill: "transparent" });
   hit.addEventListener("pointermove", ev => {
-    const b = s.getBoundingClientRect(), px = (ev.clientX - b.left) * W / b.width; let i = 0; for (let j = 1; j <= LI; j++) if (Math.abs(X(j) - px) < Math.abs(X(i) - px)) i = j;
+    const b = s.getBoundingClientRect(), px = (ev.clientX - b.left) * W / b.width; const i = used.reduce((a, j) => Math.abs(X(j) - px) < Math.abs(X(a) - px) ? j : a);
     cr.setAttribute("x1", X(i)); cr.setAttribute("x2", X(i)); cr.setAttribute("visibility", "visible");
     tip(ev, h("b", {}, SN[i].at.slice(0, 16).replace("T", " ")), ...series.toSorted((a, b) => (b.pts[i]?.y ?? -1e9) - (a.pts[i]?.y ?? -1e9)).map(g => { const p = g.pts[i]; return tr(g.color, g.name, p ? (o.tip ? o.tip(p) : fmt(p.y)) : "값 없음"); }));
   });
   hit.addEventListener("pointerleave", () => { cr.setAttribute("visibility", "hidden"); untip(); });
   s.append(cr, hit); host.append(s);
 }
-function runs(pts) { const out = []; let r = []; pts.forEach((p, i) => { if (p) r.push(i); else if (r.length) { out.push(r); r = []; } }); if (r.length) out.push(r); return out; }
+function runs(pts) { const out = []; let r = []; pts.forEach((p, i) => { if (p) r.push(i); else if (p !== undefined && r.length) { out.push(r); r = []; } }); if (r.length) out.push(r); return out; }
 
-/* 신규(위)·소멸(아래) 누적 막대. rows[i] = [{cx,neu,gone,enter}] */
+/* 신규(위)·소멸(아래) 누적 막대. rows = [{j,i,days,r:[{cx,neu,gone,enter}]}]
+   막대 폭은 실제 구간(j 조사 ~ i 조사), 높이는 7일당 건수라서 넓이가 실제 건수에 비례한다. */
 function flowChart(host, rows) {
-  const W = wide(host), H = 250, L = 54, R = 18, T = 10, B = 24, n = rows.length;
-  if (n < 2) return host.append(h("div", { class: "empty" }, "비교할 직전 조사가 없습니다."));
-  const sum = (r, k) => r.reduce((a, x) => a + x[k], 0), yt = ticks(-Math.max(1, ...rows.map(r => sum(r, "gone"))), Math.max(1, ...rows.map(r => sum(r, "neu"))));
-  const st = (W - L - R) / (n - 1), bw = Math.min(24, st * .66), X = i => L + st * (i - .5), Y = v => T + (yt.at(-1) - v) / (yt.at(-1) - yt[0]) * (H - T - B);
-  const s = sv("svg", { class: "ch", viewBox: `0 0 ${W} ${H}`, height: H, role: "img", "aria-label": "조사일별 신규와 소멸" });
+  const W = wide(host), H = 250, L = 54, R = 18, T = 10, B = 24;
+  if (!rows.length) return host.append(h("div", { class: "empty" }, "비교할 만큼(3일 이상) 떨어진 조사가 없습니다."));
+  const sum = (p, k) => perWeek(p.r.reduce((a, x) => a + x[k], 0), p.days), yt = ticks(-Math.max(1, ...rows.map(p => sum(p, "gone"))), Math.max(1, ...rows.map(p => sum(p, "neu"))));
+  const X = dateX(W, L, R), Y = v => T + (yt.at(-1) - v) / (yt.at(-1) - yt[0]) * (H - T - B);
+  const s = sv("svg", { class: "ch", viewBox: `0 0 ${W} ${H}`, height: H, role: "img", "aria-label": "구간별 신규와 소멸 (7일당)" });
   for (const v of yt) s.append(sv("line", { x1: L, x2: W - R, y1: Y(v), y2: Y(v), stroke: v ? "var(--grid)" : "var(--axis)" }), txt(L - 8, Y(v) + 4, num(Math.abs(v)), { "text-anchor": "end" }));
-  const ev = Math.ceil(46 / st);
-  rows.forEach((r, i) => {
-    if (!i) return; let a = 0, b = 0;
-    for (const x of r) {
-      if (x.neu) { s.append(sv("rect", { x: X(i) - bw / 2, width: bw, y: Y(a + x.neu), height: Math.max(1, Y(a) - Y(a + x.neu) - 1), fill: cxColor(x.cx) })); a += x.neu; }
-      if (x.gone) { s.append(sv("rect", { x: X(i) - bw / 2, width: bw, y: Y(-b) + 1, height: Math.max(1, Y(-b - x.gone) - Y(-b) - 1), fill: cxColor(x.cx), opacity: .5 })); b += x.gone; }
+  dateAxis(s, X, H, B);
+  for (const p of rows) {
+    const x0 = X(p.j), w = X(p.i) - x0, box = { x: x0 + 1, width: Math.max(1, w - 2) }; let a = 0, b = 0, na = 0, nb = 0;
+    for (const x of p.r) {
+      const u = perWeek(x.neu, p.days), d = perWeek(x.gone, p.days); na += x.neu; nb += x.gone;
+      if (u) { s.append(sv("rect", { ...box, y: Y(a + u), height: Math.max(1, Y(a) - Y(a + u) - 1), fill: cxColor(x.cx) })); a += u; }
+      if (d) { s.append(sv("rect", { ...box, y: Y(-b) + 1, height: Math.max(1, Y(-b - d) - Y(-b) - 1), fill: cxColor(x.cx), opacity: .5 })); b += d; }
     }
-    if ((n - 1 - i) % ev === 0) s.append(txt(X(i), H - 6, md(SN[i].day)));
-    const hit = sv("rect", { x: X(i) - st / 2, width: st, y: 0, height: H, fill: "transparent" });
-    hit.addEventListener("pointermove", e => tip(e, h("b", {}, `${SN[i - 1].day} → ${SN[i].day}`), tr(null, "합계", `신규 ${a} · 소멸 ${b} · 순 ${signed(a - b)}`),
-      ...r.filter(x => x.neu || x.gone || x.enter).map(x => tr(cxColor(x.cx), cxName(x.cx), x.enter ? `편입 ${x.enter}` : `+${x.neu} −${x.gone}`))));
+    const hit = sv("rect", { x: x0, width: w, y: 0, height: H, fill: "transparent" });
+    hit.addEventListener("pointermove", e => tip(e, h("b", {}, `${SN[p.j].day} → ${SN[p.i].day} (${dayN(p.days)})`), tr(null, "실제 건수", `신규 ${na} · 소멸 ${nb} · 순 ${signed(na - nb)}`), tr(null, "7일당", `신규 ${num(a)} · 소멸 ${num(b)}`),
+      ...p.r.filter(x => x.neu || x.gone || x.enter).map(x => tr(cxColor(x.cx), cxName(x.cx), x.enter ? `편입 ${x.enter}` : `+${x.neu} −${x.gone}`))));
     hit.addEventListener("pointerleave", untip); s.append(hit);
-  });
+  }
   host.append(s);
 }
 function dots(host, us, color) {
@@ -107,8 +120,9 @@ function hist(host, us, color) {
   });
   host.append(s);
 }
-function spark(vals, color) {
+/* vals[k]의 시각이 ts[k]다. 여기서도 가로 간격은 실제 날짜를 따른다. */
+function spark(vals, ts, color) {
   const v = vals.filter(x => x != null); if (v.length < 2) return h("span", { class: "mut" }, "—");
-  const lo = Math.min(...v), hi = Math.max(...v), P = vals.map((x, i) => x == null ? null : [3 + i / (vals.length - 1) * 84, 21 - (hi > lo ? (x - lo) / (hi - lo) : .5) * 18]);
+  const lo = Math.min(...v), hi = Math.max(...v), P = vals.map((x, i) => x == null ? null : [3 + (ts[i] - ts[0]) / (ts.at(-1) - ts[0]) * 84, 21 - (hi > lo ? (x - lo) / (hi - lo) : .5) * 18]);
   return sv("svg", { width: 90, height: 24, "aria-hidden": "true", style: "vertical-align:middle" }, runs(P).map(r => sv("path", { d: "M" + r.map(i => P[i].join()).join("L"), fill: "none", stroke: color, "stroke-width": 2 })), sv("circle", { cx: P.findLast(Boolean)[0], cy: P.findLast(Boolean)[1], r: 2.5, fill: color }));
 }

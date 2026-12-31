@@ -64,7 +64,7 @@ function pageSurvey() {
       recent && h("div", {}, h("div", { class: "note warn" }, `${SN[LI].day}에 이미 조사했습니다. 간격이 짧으면 신규와 소멸이 거의 0으로 나옵니다.`), opt(false, "새 조사일로 추가", "지금 시점을 추이에 한 점 더 찍습니다."), opt(true, "최근 조사를 대체", "수집이 끝까지 성공한 뒤에 바꿉니다. 바꾸기 전 DB는 따로 백업합니다.")),
       h("button", { class: "btn primary", type: "button", id: "run-btn", disabled: job.running, onclick: () => startJob("/api/survey", { replace: recent && replaceMode }) }, job.running ? "조사 중…" : "조사 시작")),
     h("section", { class: "card" }, h("header", {}, h("h2", {}, "진행 상황"), h("span", { class: "meta", id: "job-state" })), h("div", { class: "progress" }, h("i", { id: "job-bar" })), h("pre", { class: "console", id: "console", tabindex: 0 }))),
-    card("조사 기록", null, table([{ t: "조사일", l: 1, v: r => r.s.at.slice(0, 16).replace("T", " ") }, { t: "단지", v: r => r.cx }, { t: "물건 수", v: r => bandTxt(r.b) }, { t: "신규", v: r => r.i ? r.neu : "—" }, { t: "소멸", v: r => r.i ? r.gone : "—" }, { t: "순증감", v: r => r.i ? h("span", { class: tone(r.neu - r.gone) }, signed(r.neu - r.gone)) : "—" }, { t: "편입", v: r => r.en || "—" }], hist))].map(x => (drawLater.push(paintJob), x));
+    card("조사 기록", null, table([{ t: "조사일", l: 1, v: r => r.s.at.slice(0, 16).replace("T", " ") }, { t: "간격", v: r => r.i ? dayN((r.s.t - SN[r.i - 1].t) / DAY) : "—" }, { t: "단지", v: r => r.cx }, { t: "물건 수", v: r => bandTxt(r.b) }, { t: "신규", v: r => r.i ? r.neu : "—" }, { t: "소멸", v: r => r.i ? r.gone : "—" }, { t: "순증감", v: r => r.i ? h("span", { class: tone(r.neu - r.gone) }, signed(r.neu - r.gone)) : "—" }, { t: "편입", v: r => r.en || "—" }], hist))].map(x => (drawLater.push(paintJob), x));
 }
 function paintJob() {
   const s = $("job-state"); if (!s) return;
