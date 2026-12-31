@@ -1,0 +1,76 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="nm-token" content="__NM_TOKEN__">
+<title>매물 모니터</title>
+<link rel="icon" href="/static/icon.png">
+<link rel="manifest" href="/static/app.webmanifest">
+<link rel="stylesheet" href="/static/app.css">
+</head>
+<body>
+<div class="shell">
+  <nav class="rail" aria-label="주 메뉴">
+    <div class="brand"><img src="/static/icon.png" alt="" width="30" height="30"><b>매물 모니터</b></div>
+    <div class="nav" id="nav">
+      <a href="#/overview" data-page="overview"><svg viewBox="0 0 24 24"><path d="M4 13h6V4H4zm0 7h6v-4H4zm10 0h6v-9h-6zm0-16v4h6V4z"/></svg><span>개요</span></a>
+      <a href="#/complex" data-page="complex"><svg viewBox="0 0 24 24"><path d="M4 21V5l8-2v18M12 9l8 2v10M2 21h20M7 8h2M7 12h2M7 16h2M15 14h2M15 17h2"/></svg><span>단지 분석</span></a>
+      <a href="#/trends" data-page="trends"><svg viewBox="0 0 24 24"><path d="M3 17l6-6 4 4 8-8M15 7h6v6"/></svg><span>시장 추이</span></a>
+      <a href="#/structure" data-page="structure"><svg viewBox="0 0 24 24"><path d="M5 20V10m7 10V4m7 16v-7"/></svg><span>매물 구조</span></a>
+      <a href="#/listings" data-page="listings"><svg viewBox="0 0 24 24"><path d="M8 6h13M8 12h13M8 18h13M3 6h.01M3 12h.01M3 18h.01"/></svg><span>매물 목록</span></a>
+      <div class="nav-sep"></div>
+      <a href="#/survey" data-page="survey"><svg viewBox="0 0 24 24"><path d="M21 12a9 9 0 1 1-3-6.7M21 4v5h-5"/></svg><span>조사</span><i class="nav-dot" id="nav-dot" hidden></i></a>
+      <a href="#/settings" data-page="settings"><svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg><span>단지 관리</span></a>
+    </div>
+    <div class="rail-foot">
+      <div id="rail-last"></div>
+      <button class="btn ghost" id="theme" type="button">어두운 화면</button>
+    </div>
+  </nav>
+
+  <div class="main-col">
+    <div class="offline" id="offline" role="alert" hidden></div>
+    <header class="topbar">
+      <div><h1 id="page-title">개요</h1><span class="meta" id="meta"></span></div>
+      <div class="top-ctrls">
+        <div class="seg" id="tt" role="group" aria-label="거래 유형">
+          <button type="button" data-tt="A1">매매</button>
+          <button type="button" data-tt="B1">전세</button>
+          <button type="button" data-tt="both">둘 다</button>
+        </div>
+        <button class="btn" id="filter-toggle" type="button">필터</button>
+        <a class="btn primary" id="survey-cta" href="#/survey">조사 실행</a>
+      </div>
+    </header>
+    <div class="cxbar" id="cxbar" role="group" aria-label="단지 표시 선택"></div>
+
+    <div class="body">
+      <aside class="filters" id="filters" aria-label="필터">
+        <div class="quick" id="quick">
+          <button class="chip" type="button" data-q="30" title="단지마다 30평대. 없으면 30평 이상 중 가장 작은 평형.">30평대</button>
+          <button class="chip" type="button" data-q="all">전체</button>
+          <button class="chip" type="button" data-q="none">해제</button>
+        </div>
+        <div class="selsum" id="selsum"></div>
+        <div class="tree" id="tree"></div>
+      </aside>
+      <main id="main"><div class="empty">데이터를 불러오는 중…</div></main>
+    </div>
+  </div>
+</div>
+
+<div class="scrim" id="scrim" hidden></div>
+<aside class="drawer" id="drawer" role="dialog" aria-label="물건 상세" hidden>
+  <div class="drawer-head"><div id="drawer-title"></div><button class="btn ghost" id="drawer-close" type="button">닫기</button></div>
+  <div class="drawer-body" id="drawer-body"></div>
+</aside>
+<div class="tip" id="tip" role="status"></div>
+<div class="toasts" id="toasts" aria-live="polite"></div>
+
+<script src="/static/core.js"></script>
+<script src="/static/charts.js"></script>
+<script src="/static/pages.js"></script>
+<script src="/static/app.js"></script>
+</body>
+</html>

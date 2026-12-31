@@ -8,8 +8,9 @@
        - counts.json  (네이버가 알려준 총 매물 수 — 누락 검증용)
        - complexes.json (단지번호-이름 매핑)
 
-새 단지 추가: 아래 COMPLEXES 에 이름만 추가하면 자동으로 번호를 찾습니다.
-자동 검색이 실패하면 {"이름": 12345} 형태로 번호를 직접 적으세요.
+새 단지 추가: config/complexes.json 에 넣는다(앱의 '단지 관리'에서 하면 번호 검증까지 한다).
+번호(no)를 비워 두면 이름으로 자동 검색하지만, new.land 검색 API는 2026-12-25 기준 404다.
+흔한 이름이 많으므로 번호를 직접 적는 것이 원칙이다.
 
 ── API 메모 (2026-08-22 실측) ────────────────────────────────────────
 구 m.land.naver.com API(getComplexArticleList)는 폐기되었다. null을 반환하며
@@ -34,16 +35,28 @@ import http.cookiejar
 from datetime import datetime
 
 # ── 설정 ──────────────────────────────────────────────────────────
-COMPLEXES = {
-    "래미안신반포팰리스": 108228,  # None = 자동 검색, 또는 108228 처럼 직접 지정
-    "래미안퍼스티지": None,
-    "삼성힐스테이트2단지": 24008,   # 강남구 삼성동, 926세대
-    "LG한강자이": 3143,             # 용산구 이촌동, 656세대
-    "신현대(현대9,11,12차)": 3037,  # 강남구 압구정동 — "신현대"만으로는 전국에 열 곳 넘는다
-    "한가람": 867,                  # 용산구 이촌동, 2036세대 — "한가람"만으로는 전국에 여럿
-}
+# 조사 대상은 config/complexes.json 에 있다 (앱의 '단지 관리'가 이 파일을 고친다).
+CONFIG = os.path.join(os.path.dirname(os.path.abspath(__file__)), "config", "complexes.json")
+
+
+def load_complexes():
+    """{단지명: 단지번호 또는 None}. None이면 이름으로 자동 검색한다."""
+    with open(CONFIG, encoding="utf-8") as f:
+        cfg = json.load(f)
+    out = {}
+    for c in cfg.get("complexes", []):
+        if c.get("disabled"):
+            continue
+        out[c["name"]] = int(c["no"]) if c.get("no") else None
+    if not out:
+        raise RuntimeError(f"조사 대상 단지가 없습니다: {CONFIG}")
+    return out
+
+
 TRADE_TYPES = ["A1", "B1"]      # A1=매매, B1=전세 (B2=월세, B3=단기)
 DELAY_SEC = 0.8                 # 요청 간격 (서버 부담 방지)
+RETRIES = 2                     # 네트워크 timeout·연결 끊김만 재시도 (429·HTTP 오류는 즉시 중단)
+RETRY_WAIT = (3, 8)             # 재시도 전 대기(초)
 PAGE_SIZE = 30                  # API 최대값
 # ──────────────────────────────────────────────────────────────────
 
@@ -78,14 +91,34 @@ def http_get(url, referer="https://fin.land.naver.com/", follow_redirect=True):
         raise
 
 
+def _read_with_retry(req):
+    """일시적 네트워크 오류(read timeout 등)는 잠깐 쉬었다 다시 읽는다.
+
+    2026-12-25 조사가 신현대 3페이지에서 read timeout 한 번으로 통째 중단됐다.
+    HTTPError(429 포함)는 서버의 의사표시이므로 재시도하지 않고 그대로 올린다.
+    """
+    for attempt in range(RETRIES + 1):
+        try:
+            with _opener.open(req, timeout=20) as r:
+                return r.read().decode("utf-8", "replace")
+        except urllib.error.HTTPError:
+            raise
+        except (TimeoutError, ConnectionError, urllib.error.URLError, OSError) as e:
+            if attempt >= RETRIES:
+                raise
+            wait = RETRY_WAIT[min(attempt, len(RETRY_WAIT) - 1)]
+            print(f"    ! 네트워크 오류({type(e).__name__}) — {wait}초 뒤 다시 시도 "
+                  f"({attempt + 1}/{RETRIES})", flush=True)
+            time.sleep(wait)
+
+
 def api_post(path, body, referer):
     req = urllib.request.Request(
         API + path, data=json.dumps(body).encode(), method="POST",
         headers={**_headers(referer), "Content-Type": "application/json",
                  "Origin": "https://fin.land.naver.com"})
     try:
-        with _opener.open(req, timeout=20) as r:
-            raw = r.read().decode("utf-8", "replace")
+        raw = _read_with_retry(req)
     except urllib.error.HTTPError as e:
         raw = e.read().decode("utf-8", "replace")
         if e.code == 429:
@@ -144,7 +177,7 @@ def resolve_complex_no(name):
          or re.search(r'complexNumber["\']?\s*[:=]\s*["\']?(\d+)', body))
     if m:
         return int(m.group(1))
-    raise RuntimeError(f"단지번호 자동검색 실패: {name} — COMPLEXES에 번호를 직접 지정하세요")
+    raise RuntimeError(f"단지번호 자동검색 실패: {name} — config/complexes.json에 번호(no)를 직접 지정하세요")
 
 
 def fetch_articles(complex_no, trade_type):
@@ -182,13 +215,28 @@ def main():
     ts = datetime.now().strftime("%Y-%m-%dT%H%M%S")
     out = os.path.join(base, "naver_data", ts)
     os.makedirs(out, exist_ok=True)
+    try:
+        return _collect(out)
+    except BaseException:
+        # 미완성 폴더가 남으면 --no-collect가 최신 폴더로 집어 적재해 버린다.
+        # '_' 접두어 폴더는 적재 후보에서 빠진다(run_all.latest_dir).
+        bad = os.path.join(os.path.dirname(out), "_partial_" + os.path.basename(out))
+        try:
+            os.rename(out, bad)
+            print(f"\n! 수집 미완료 — 받은 부분은 {bad} 로 격리했습니다", file=sys.stderr)
+        except OSError:
+            pass
+        raise
 
+
+def _collect(out, targets=None):
+    """targets={단지명: 번호}를 주면 그 단지만 받는다(보강 조사). 없으면 설정의 전 단지."""
     print("[세션] 쿠키 획득 중...")
     open_session()
     time.sleep(DELAY_SEC)
 
     counts, cmap = {}, {}
-    for name, no in COMPLEXES.items():
+    for name, no in (targets or load_complexes()).items():
         if not no:
             print(f"[검색] {name} 단지번호 조회 중...")
             no = resolve_complex_no(name)
@@ -210,7 +258,8 @@ def main():
     with open(os.path.join(out, "complexes.json"), "w", encoding="utf-8") as f:
         json.dump(cmap, f, ensure_ascii=False, indent=1)
     print(f"\n✅ 수집 완료 → {out}")
-    print(f"다음: python3 scripts/ingest.py {out}")
+    if targets is None:
+        print(f"다음: python3 scripts/ingest.py {out}")
     return out
 
 

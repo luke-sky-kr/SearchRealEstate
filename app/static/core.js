@@ -1,0 +1,148 @@
+"use strict";
+/* 데이터 모델·상태·서버 통신. 물건 매칭은 여기서 계산하지 않는다 —
+   link_snapshots.py가 매긴 uid와 regroup 판정, coverage만 쓴다. */
+const $ = id => document.getElementById(id);
+function h(tag, props, ...kids) {           // 데이터는 전부 텍스트 노드로만 들어간다
+  const n = document.createElement(tag);
+  for (const [k, v] of Object.entries(props || {})) {
+    if (v == null || v === false) continue;
+    if (k === "class") n.className = v;
+    else if (k === "style") Object.assign(n.style, v);
+    else if (k.startsWith("on")) n.addEventListener(k.slice(2), v);
+    else n.setAttribute(k, v === true ? "" : v);
+  }
+  n.append(...kids.flat().filter(k => k != null && k !== false));
+  return n;
+}
+const TT = { A1: "매매", B1: "전세" }, DAY = 864e5, PY = 3.3058;
+const eok = v => v == null ? "—" : Math.abs(v) < 10000 ? v.toLocaleString("ko-KR") + "만"
+  : (v / 10000).toFixed(v % 10000 ? (v % 1000 ? 2 : 1) : 0) + "억";
+const num = v => v == null ? "—" : Math.round(v).toLocaleString("ko-KR");
+const pct = (v, d = 1) => v == null ? "—" : (v < 0 && +(v * 100).toFixed(d) ? "−" : "") + Math.abs(v * 100).toFixed(d) + "%";
+const signed = (v, f = num) => v == null ? "—" : v === 0 ? "0" : (v > 0 ? "+" : "−") + f(Math.abs(v));
+const tone = v => v > 0 ? "up" : v < 0 ? "down" : "mut";      // 국내 관례: 상승 빨강, 하락 파랑
+const quant = (a, q) => { if (!a.length) return null; const i = (a.length - 1) * q, l = Math.floor(i); return a[l] + ((a[l + 1] ?? a[l]) - a[l]) * (i - l); };
+const sorted = a => a.filter(v => v != null).sort((x, y) => x - y);
+const median = a => quant(sorted(a), .5);
+const ymd = s => (s || "").slice(0, 10);
+
+/* ── 서버 ── */
+const TOKEN = document.querySelector("meta[name=nm-token]").content;
+async function api(path, body) {
+  let r;
+  try {
+    r = await fetch(path, body ? { method: "POST", body: JSON.stringify(body),
+      headers: { "Content-Type": "application/json", "X-NM-Token": TOKEN } } : undefined);
+  } catch (e) {
+    offline("앱 서버와 연결이 끊겼습니다. 바탕화면의 ‘매물 모니터’를 다시 실행하세요.");
+    throw new Error("앱 서버에 연결할 수 없습니다.");
+  }
+  if (r.status === 403) { offline("앱이 다시 시작되었습니다. 이 화면을 새로고침(F5)하세요."); throw new Error("화면을 새로고침하세요."); }
+  offline(null);
+  const j = await r.json();
+  if (!r.ok) throw new Error(j.error || "요청이 실패했습니다.");
+  return j;
+}
+function offline(msg) { $("offline").hidden = !msg; $("offline").textContent = msg || ""; }
+function toast(msg) { const t = h("div", { class: "toast" }, msg); $("toasts").append(t); setTimeout(() => t.remove(), 5000); }
+
+/* ── 모델 ── */
+let D = null, STATUS = null, CX = [], COLOR = {}, SN = [], LI = -1, IDX, BYUID, LEAVES, FLOW, WATCH = new Set();
+const cxName = cx => D.complexes[cx] || cx;
+const cxColor = cx => COLOR[cx] || "var(--muted)";
+const covered = (i, cx) => i >= 0 && (D.coverage[SN[i].id] || []).includes(cx);
+const pyLabel = u => u.py ? u.py + "평" : "평형 미상";
+const uName = u => `${cxName(u.cx)} ${u.dong}동 ${u.fi || u.fb}`;
+
+function setData(d) {
+  D = d; SN = d.snapshots.map(s => ({ ...s, t: Date.parse(s.at), day: ymd(s.at) })); LI = SN.length - 1;
+  const has = new Set(Object.values(d.coverage).flat());
+  CX = Object.keys(d.complexes).filter(c => has.has(c)).sort((a, b) => cxName(a).localeCompare(cxName(b), "ko"));
+  // 색은 추가순으로 고정한다. 조사 대기 단지도 자리를 차지해야 나중에 색이 밀리지 않는다.
+  COLOR = {};
+  Object.keys(d.complexes).sort((a, b) => String(d.addedAt[a] || "").localeCompare(String(d.addedAt[b] || ""))
+    || cxName(a).localeCompare(cxName(b), "ko")).forEach((c, i) => { if (i < 8) COLOR[c] = `var(--s${i + 1})`; });
+  const at = new Map(SN.map((s, i) => [s.id, i]));
+  IDX = new Map(); BYUID = new Map(); LEAVES = new Map(); FLOW = new Map();
+  for (const u of d.units) {
+    u.i = at.get(u.sid); u.ppy = u.p && u.sup ? u.p / (u.sup / PY) : null;
+    u.lk = [u.cx, u.dong, u.pk, u.ty, u.fb].join("\u001f");
+    const k = u.i + u.tt; IDX.has(k) ? IDX.get(k).push(u) : IDX.set(k, [u]);
+    if (u.uid) BYUID.has(u.uid) ? BYUID.get(u.uid).push(u) : BYUID.set(u.uid, [u]);
+    // 잎은 모든 조사일에서 모은다. 최신 조사일에만 있는 잎으로 거르면 이미 다 팔린
+    // 동·층의 과거 물량이 추이에서 통째로 빠져 생존 편향이 되살아난다.
+    let l = LEAVES.get(u.lk);
+    if (!l) LEAVES.set(u.lk, l = { cx: u.cx, dong: u.dong, pk: u.pk, py: u.py, ty: u.ty, sup: u.sup, fb: u.fb, n: 0 });
+    if (u.i === LI) l.n++;
+  }
+  // 저가 후보: 같은 단지·평형·거래유형 중위보다 7% 이상 낮은 호가 (비교 대상 5건 이상)
+  const g = Map.groupBy(at.size ? d.units.filter(u => u.i === LI && u.p) : [], u => u.cx + u.pk + u.tt);
+  for (const us of g.values()) {
+    const m = median(us.map(u => u.p));
+    for (const u of us) { u.vs = us.length >= 5 ? u.p / m - 1 : null; u.cheap = u.vs != null && u.vs <= -.07; }
+  }
+}
+const at = (i, tt) => IDX.get(i + tt) || [];
+/* 직전 조사 대비 흐름. 필터 없이 전체에서 판정하고 나서 거른다 — 먼저 거르면
+   층 표기가 바뀐 같은 물건이 필터 경계를 넘으며 신규·소멸로 잘못 찍힌다. */
+function rawFlow(i, tt) {
+  const k = i + tt; if (FLOW.has(k)) return FLOW.get(k);
+  const f = { kept: [], neu: [], gone: [], enter: [], regroup: [], base: [] }, cur = at(i, tt);
+  if (i <= 0) f.base = cur;
+  else {
+    const prev = at(i - 1, tt), pm = new Map(prev.map(u => [u.uid, u])), alive = new Set(cur.map(u => u.uid));
+    const rg = new Set(D.regroup[SN[i].id] || []);
+    for (const u of cur) {
+      const m = pm.get(u.uid);
+      if (m) f.kept.push({ u, m, d: u.p != null && m.p != null ? u.p - m.p : null });
+      else if (rg.has(u.uid)) f.regroup.push(u);
+      else (covered(i - 1, u.cx) ? f.neu : f.enter).push(u);
+    }
+    f.gone = prev.filter(u => !alive.has(u.uid) && covered(i, u.cx) && !rg.has(u.uid));
+  }
+  FLOW.set(k, f); return f;
+}
+function flow(i, tt, ok = shown) {
+  const f = rawFlow(i, tt);
+  return { kept: f.kept.filter(x => ok(x.u)), neu: f.neu.filter(ok), gone: f.gone.filter(ok), enter: f.enter.filter(ok), regroup: f.regroup.filter(ok) };
+}
+
+/* ── 상태 ── */
+const STORE = "nm-app-v1";
+const S = { tt: "A1", sel: new Set(), mode: "30", hidden: new Set(), open: new Set(), filters: false, theme: null,
+            sort: { key: "p", dir: 1 }, chip: "all", q: "", cx: null, pk: null, limit: 200 };
+function defaults() {
+  const out = new Set();
+  for (const cx of CX) {
+    const ls = [...LEAVES].filter(([, v]) => v.cx === cx), live = ls.filter(([, v]) => v.n);
+    const pys = [...new Set((live.length ? live : ls).map(([, v]) => v.py))].sort((a, b) => a - b);
+    const pick = pys.filter(p => p >= 30 && p < 40);
+    const use = new Set(pick.length ? pick : [pys.find(p => p >= 30) ?? pys.at(-1)]);
+    for (const [k, v] of ls) if (use.has(v.py)) out.add(k);
+  }
+  return out;
+}
+function setMode(m) { S.mode = m; S.sel = m === "30" ? defaults() : m === "all" ? new Set(LEAVES.keys()) : new Set(); }
+function save() {
+  try {
+    localStorage.setItem(STORE, JSON.stringify({ tt: S.tt, mode: S.mode, hidden: [...S.hidden], filters: S.filters, theme: S.theme,
+      ...(S.mode === "custom" ? { sel: [...S.sel], known: [...LEAVES.keys()] } : {}) }));
+  } catch (e) { /* 저장 불가 환경이면 이번 창에서만 유지 */ }
+}
+function restore() {
+  let o = {}; try { o = JSON.parse(localStorage.getItem(STORE)) || {}; } catch (e) { /* 깨진 값은 버린다 */ }
+  if (["A1", "B1", "both"].includes(o.tt)) S.tt = o.tt;
+  S.hidden = new Set(o.hidden || []); S.filters = !!o.filters; S.theme = o.theme || null;
+  if (o.mode === "custom" && o.sel) { S.mode = "custom"; S.sel = new Set(o.sel); extend(new Set(o.known)); }
+  else setMode(o.mode || "30");
+}
+/* 새 조사로 생긴 잎: 같은 단지·평형을 보고 있었으면 켠다. 새 단지는 기본 평형을 켠다. */
+function extend(known) {
+  if (S.mode !== "custom") return setMode(S.mode);
+  const on = new Set([...S.sel].filter(k => LEAVES.has(k)).map(k => LEAVES.get(k).cx + "|" + LEAVES.get(k).py));
+  const seen = new Set([...known].map(k => k.split("\u001f")[0])), df = defaults();
+  for (const [k, v] of LEAVES) if (!known.has(k) && (seen.has(v.cx) ? on.has(v.cx + "|" + v.py) : df.has(k))) S.sel.add(k);
+}
+const tts = () => S.tt === "both" ? ["A1", "B1"] : [S.tt];
+const vis = () => CX.filter(c => !S.hidden.has(c));
+const shown = u => S.sel.has(u.lk) && !S.hidden.has(u.cx);

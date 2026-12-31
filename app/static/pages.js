@@ -1,0 +1,198 @@
+"use strict";
+/* ── 지표 ── */
+const band = us => us.length ? { lo: us.length, hi: us.reduce((a, u) => a + u.ng, 0) } : null;
+const bandTxt = b => !b ? "—" : b.lo === b.hi ? num(b.lo) : `${num(b.lo)}–${num(b.hi)}`;
+const sel = (i, tt, ok = shown) => at(i, tt).filter(ok);
+const only = (cx, ok = shown) => u => u.cx === cx && ok(u);
+const points = (cx, tt, ok, f) => SN.map((_, i) => covered(i, cx) ? f(sel(i, tt, only(cx, ok)), i) : null);
+const volPts = (cx, tt, ok) => points(cx, tt, ok, us => { const b = band(us) || { lo: 0, hi: 0 }; return { y: (b.lo + b.hi) / 2, ...b }; });
+const quartPts = (cx, tt, ok, key) => points(cx, tt, ok, us => { const v = sorted(us.map(u => u[key])); return v.length < 3 ? null : { y: quant(v, .5), lo: quant(v, .25), hi: quant(v, .75), n: v.length }; });
+function cuts(f) { const k = f.kept.filter(x => x.d != null); return { n: k.length, down: k.filter(x => x.d < 0).length, up: k.filter(x => x.d > 0).length }; }
+const cutPts = (cx, tt, ok) => SN.map((_, i) => { if (!i || !covered(i, cx) || !covered(i - 1, cx)) return null; const c = cuts(flow(i, tt, only(cx, ok))); return c.n < 10 ? null : { y: c.down / c.n, ...c }; });
+/* 동일 물건 호가지수: 두 조사에 모두 있는 물건의 평균 변동률만 이어 붙인다. 매물 구성이
+   바뀌어 중위 호가가 출렁이는 효과가 없다. ±20%를 넘는 변동은 오기·재등록으로 보고 뺀다. */
+function idxPts(cx, tt, ok) {
+  let v = null; const out = SN.map(() => null);
+  for (let i = 0; i <= LI; i++) {
+    if (!covered(i, cx)) continue;
+    if (v == null) { v = 100; out[i] = { y: v, n: 0 }; continue; }
+    if (!covered(i - 1, cx)) { out[i] = { y: v, n: 0 }; continue; }
+    const r = flow(i, tt, only(cx, ok)).kept.filter(x => x.m.p && x.u.p).map(x => Math.log(x.u.p / x.m.p)).filter(x => Math.abs(x) < .2);
+    if (r.length >= 5) v *= Math.exp(r.reduce((a, b) => a + b, 0) / r.length);
+    out[i] = { y: v, n: r.length };
+  }
+  return SN.some((_, i) => out[i]?.n) ? out : SN.map(() => null);
+}
+function jeonse(cx, py) {
+  const g = tt => at(LI, tt).filter(u => u.cx === cx && u.py === py && u.p), a = g("A1"), b = g("B1");
+  if (a.length < 3 || b.length < 3) return null;
+  const s = median(a.map(u => u.p)), j = median(b.map(u => u.p)); return { s, j, ratio: j / s, gap: s - j, na: a.length, nb: b.length };
+}
+const pysOf = cx => [...new Set(["A1", "B1"].flatMap(t => at(LI, t)).filter(u => u.cx === cx && u.py).map(u => u.py))].sort((a, b) => a - b);
+
+/* ── 조각 ── */
+const card = (title, sub, ...kids) => h("section", { class: "card" }, h("header", {}, h("h2", {}, title)), sub && h("p", { class: "sub" }, sub), ...kids);
+const tile = (l, v, d, cls) => h("div", { class: "tile" }, h("div", { class: "l" }, l), h("div", { class: "v " + (cls || "") }, v), h("div", { class: "d" }, d || ""));
+const sw = cx => h("i", { class: "sw", style: { background: cxColor(cx) } });
+const drawLater = [];                    // 폭을 알아야 그릴 수 있어 화면에 붙인 뒤 그린다
+function plot(fn) { const n = h("div"); drawLater.push(() => fn(n)); return n; }
+const facets = fn => tts().map(tt => h("div", { class: "facet" }, S.tt === "both" && h("h3", {}, TT[tt]), plot(n => fn(n, tt))));
+const cxSeries = f => vis().map(cx => ({ name: cxName(cx), color: cxColor(cx), pts: f(cx) }));
+const flowRows = (tt, cxs, ok) => SN.map((_, i) => cxs.map(cx => { const f = flow(i, tt, only(cx, ok)); return { cx, neu: f.neu.length, gone: f.gone.length, enter: f.enter.length }; }));
+const enterNote = rows => { const e = rows.flatMap((r, i) => r.filter(x => x.enter).map(x => `${md(SN[i].day)} ${cxName(x.cx)} ${x.enter}건`)); return e.length ? h("p", { class: "sub" }, `조사 편입(신규에서 제외): ${e.join(" · ")}`) : null; };
+function star(u) {
+  const b = h("button", { class: "star" + (WATCH.has(u.uid) ? " on" : ""), type: "button", "aria-label": "관심 물건", "aria-pressed": String(WATCH.has(u.uid)), onclick: async e => {
+    e.stopPropagation(); const add = !WATCH.has(u.uid); add ? WATCH.add(u.uid) : WATCH.delete(u.uid);
+    b.classList.toggle("on", add); b.setAttribute("aria-pressed", String(add));
+    try { await api("/api/watchlist", { items: [...WATCH] }); } catch (err) { toast("관심 물건을 저장하지 못했습니다: " + err.message); }
+  } }, "★"); return b;
+}
+function table(cols, rows, o = {}) {
+  return h("div", { class: "tbl" + (o.tall ? " tall" : "") }, h("table", {}, h("thead", {}, h("tr", {}, cols.map(c => h("th", { class: c.l && "l", scope: "col", "aria-sort": o.sort && o.sort.key === c.k ? (o.sort.dir > 0 ? "ascending" : "descending") : null },
+    o.sort && c.s ? h("button", { type: "button", onclick: () => o.onSort(c) }, c.t + (o.sort.key === c.k ? (o.sort.dir > 0 ? " ↑" : " ↓") : "")) : c.t)))),
+  h("tbody", {}, rows.map(r => h("tr", { class: o.go && "go", tabindex: o.go ? 0 : null, onclick: o.go && (() => o.go(r)), onkeydown: o.go && (e => { if (e.key === "Enter" && e.target === e.currentTarget) o.go(r); }) }, cols.map(c => h("td", { class: [c.l && "l", c.cls].filter(Boolean).join(" ") }, c.v(r))))))));
+}
+const unitItem = (u, right, sub) => h("li", { class: "go", tabindex: 0, onclick: () => openUnit(u), onkeydown: e => { if (e.key === "Enter" && e.target === e.currentTarget) openUnit(u); } }, star(u), h("div", { class: "g" }, uName(u), h("small", {}, [TT[u.tt], pyLabel(u), sub || u.d].filter(Boolean).join(" · "))), h("div", { class: "r" }, right));
+const emptyList = s => h("div", { class: "empty" }, s);
+
+/* ── 개요 ── */
+function pageOverview() {
+  const T = tts(), us = T.flatMap(t => sel(LI, t)), fs = T.map(t => flow(LI, t)), F = k => fs.flatMap(f => f[k]);
+  const neu = F("neu").length, gone = F("gone").length, enter = F("enter").length, c = cuts({ kept: F("kept") }), cheap = us.filter(u => u.cheap).sort((a, b) => a.vs - b.vs);
+  const down = F("kept").filter(x => x.d < 0).sort((a, b) => a.d / a.m.p - b.d / b.m.p);
+  const days = LI ? Math.round((SN[LI].t - SN[LI - 1].t) / DAY) : 0;
+  const rows = vis().flatMap(cx => T.map(tt => {
+    const u = sel(LI, tt, only(cx)), f = flow(LI, tt, only(cx)), k = cuts(f), v = volPts(cx, tt, shown);
+    return { cx, tt, b: band(u), net: f.enter.length ? null : f.neu.length - f.gone.length, neu: f.neu.length, gone: f.gone.length, k, med: median(u.map(x => x.p)), ppy: median(u.map(x => x.ppy)), v, ix: idxPts(cx, tt, shown) };
+  })).filter(r => r.b);
+  const sig = [];
+  for (const r of rows) {
+    const nm = `${cxName(r.cx)} ${TT[r.tt]}`, base = r.b.lo - (r.net || 0);
+    if (r.net && Math.abs(r.net) >= 3 && base > 0 && Math.abs(r.net / base) >= .05) sig.push([Math.abs(r.net / base) * 3, r.cx, `${nm} 매물 순${r.net > 0 ? "증" : "감"} ${Math.abs(r.net)}건`, `직전 대비 ${pct(Math.abs(r.net / base), 0)} ${r.net > 0 ? "늘었습니다" : "줄었습니다"} (신규 ${r.neu}, 소멸 ${r.gone})`]);
+    if (r.k.n >= 10 && r.k.down / r.k.n >= .1) sig.push([r.k.down / r.k.n * 3, r.cx, `${nm} 호가 인하 ${pct(r.k.down / r.k.n, 0)}`, `이어진 물건 ${r.k.n}건 중 ${r.k.down}건이 내리고 ${r.k.up}건이 올렸습니다`]);
+    const p = r.ix[LI - 4], q = r.ix[LI]; if (p && q && Math.abs(q.y / p.y - 1) >= .01) sig.push([Math.abs(q.y / p.y - 1) * 20, r.cx, `${nm} 호가지수 ${signed((q.y / p.y - 1) * 100, x => x.toFixed(1))}%`, "최근 4회 조사 동안 같은 물건끼리 비교한 값입니다"]);
+  }
+  sig.sort((a, b) => b[0] - a[0]);
+  return [
+    h("div", { class: "tiles" },
+      tile("물건 수", bandTxt(band(us)), "자체 병합 하한–네이버 묶음 상한"),
+      tile(`순증감 (${days}일)`, signed(neu - gone), `신규 ${neu} · 소멸 ${gone}${enter ? ` · 편입 ${enter} 제외` : ""}`, tone(neu - gone)),
+      tile("호가 인하", c.n ? pct(c.down / c.n) : "—", `이어진 ${num(c.n)}건 중 ${c.down}건`),
+      tile("호가 인상", c.n ? pct(c.up / c.n) : "—", `이어진 ${num(c.n)}건 중 ${c.up}건`),
+      tile("저가 후보", num(cheap.length), "같은 평형 중위보다 7% 이상 낮음")),
+    card("단지 비교", "행을 누르면 단지 분석으로 갑니다. 순증감에서 조사 편입과 재묶음은 뺍니다.", table([
+      { t: "단지", l: 1, v: r => [sw(r.cx), cxName(r.cx)] }, ...(S.tt === "both" ? [{ t: "거래", l: 1, v: r => TT[r.tt] }] : []),
+      { t: "물건 수", v: r => bandTxt(r.b) }, { t: "순증감", v: r => r.net == null ? h("span", { class: "mut" }, "편입") : h("span", { class: tone(r.net) }, signed(r.net)) },
+      { t: "인하율", v: r => r.k.n >= 10 ? pct(r.k.down / r.k.n, 0) : "—" }, { t: "중위 호가", v: r => eok(r.med && Math.round(r.med / 100) * 100) }, { t: "평당 호가", v: r => r.ppy ? num(r.ppy) + "만" : "—" },
+      { t: "물량 추이 (12회)", v: r => spark(r.v.slice(-12).map(p => p && p.y), cxColor(r.cx)) }], rows, { go: r => { S.cx = r.cx; S.pk = null; location.hash = "#/complex/" + r.cx; } })),
+    h("div", { class: "grid2" },
+      card("이번 조사 시그널", null, sig.length ? h("ul", { class: "list" }, sig.slice(0, 7).map(s => h("li", {}, sw(s[1]), h("div", { class: "g" }, h("b", {}, s[2]), h("small", {}, s[3]))))) : emptyList("눈에 띄는 변화가 없습니다.")),
+      card("호가 인하 폭 상위", null, down.length ? h("ul", { class: "list" }, down.slice(0, 7).map(x => unitItem(x.u, [h("b", {}, eok(x.u.p)), h("div", { class: "down" }, `${signed(x.d, eok)} (${pct(x.d / x.m.p)})`)]))) : emptyList("호가를 내린 물건이 없습니다.")),
+      card("저가 후보", "같은 단지·평형 중위 호가 대비입니다. 저층, 세 안고 매매, 수리 상태 때문일 수 있으니 설명을 확인하세요.", cheap.length ? h("ul", { class: "list" }, cheap.slice(0, 7).map(u => unitItem(u, [h("b", {}, eok(u.p)), h("div", { class: "down" }, `중위 대비 ${pct(u.vs)}`)]))) : emptyList("조건에 맞는 물건이 없습니다.")),
+      integrityCard())];
+}
+function integrityCard() {
+  const rs = D.integrity.filter(r => r.snapshot_id === SN[LI].id), L = { ok: ["ok", "정상"], wide: ["warn", "밴드 넓음"], missing: ["bad", "수집 누락"], over: ["bad", "로직 오류"] };
+  return card("수집 정합성", "수집 누락은 결함이고, 밴드가 넓은 것은 층이 대역으로만 표기되는 데이터의 한계입니다.", table([{ t: "단지", l: 1, v: r => cxName(r.complex_no) }, { t: "거래", l: 1, v: r => TT[r.trade_type] || r.trade_type }, { t: "수집/표시", v: r => `${num(r.collected)}/${num(r.naver_listed)}` }, { t: "상태", l: 1, v: r => h("b", { class: L[r.status]?.[0], title: r.detail }, L[r.status]?.[1] || r.status) }], rs));
+}
+
+/* ── 단지 분석 ── */
+function pageComplex() {
+  if (!CX.includes(S.cx)) S.cx = CX[0];
+  const cx = S.cx, pys = pysOf(cx); if (S.pk != null && !pys.includes(S.pk)) S.pk = null;
+  const ok = u => S.pk == null || u.py === S.pk, me = only(cx, ok), info = (STATUS?.complexes || []).find(c => String(c.no) === cx);
+  const hh = +(info?.households || (/([\d,]+)세대/.exec(info?.note || "") || [])[1]?.replace(",", "")) || null;
+  const a = sel(LI, "A1", me), b = sel(LI, "B1", me), T = tts(), J = pys.map(p => { const g = t => sorted(at(LI, t).filter(u => u.cx === cx && u.py === p).map(u => u.p)), a = g("A1"), b = g("B1"); return { p, s: median(a), j: median(b), na: a.length, nb: b.length, ...jeonse(cx, p) }; }), j = S.pk != null ? J.find(x => x.p === S.pk) : null;
+  const f = flow(LI, "A1", me), color = cxColor(cx), one = pts => [{ name: cxName(cx), color, pts }];
+  const dong = [...Map.groupBy(T.flatMap(t => sel(LI, t, me)), u => u.dong)].sort((x, y) => y[1].length - x[1].length);
+  const top = T.flatMap(t => sel(LI, t, me)).filter(u => u.vs != null).sort((x, y) => x.vs - y.vs).slice(0, 8);
+  return [
+    h("div", { class: "row", style: { marginBottom: "16px" }, role: "group", "aria-label": "단지 선택" }, CX.map(c => h("button", { class: "chip", type: "button", "aria-pressed": String(c === cx), onclick: () => { S.pk = null; location.hash = "#/complex/" + c; } }, sw(c), " ", cxName(c)))),
+    h("section", { class: "card" }, h("header", {}, h("h2", {}, cxName(cx)), h("span", { class: "meta" }, [info?.note, !info && "조사 대상에서 제외됨"].filter(Boolean).join(" · ")), h("a", { class: "btn", href: `https://fin.land.naver.com/complexes/${cx}`, target: "_blank", rel: "noopener noreferrer" }, "네이버에서 보기")),
+      h("div", { class: "row", style: { marginTop: "12px" }, role: "group", "aria-label": "평형 선택" }, [null, ...pys].map(p => h("button", { class: "chip", type: "button", "aria-pressed": String(p === S.pk), onclick: () => { S.pk = p; render(); } }, p == null ? "전체 평형" : p + "평")))),
+    h("div", { class: "tiles" },
+      tile("매매 물건", bandTxt(band(a)), hh && S.pk == null && a.length ? `${num(hh)}세대의 ${pct(a.length / hh)}` : `신규 ${f.neu.length} · 소멸 ${f.gone.length}`),
+      tile("중위 매매 호가", eok(rnd(median(a.map(u => u.p)))), a.length ? `최저 ${eok(sorted(a.map(u => u.p))[0])}` : ""),
+      tile("중위 전세 호가", eok(rnd(median(b.map(u => u.p)))), `전세 물건 ${bandTxt(band(b))}`),
+      tile("전세가율", j?.ratio ? pct(j.ratio, 0) : "—", S.pk == null ? "평형을 고르면 나옵니다" : j?.ratio ? "호가 기준" : "매매·전세 각 3건 이상 필요"),
+      tile("매매·전세 차이", j?.gap ? eok(rnd(j.gap)) : "—", "중위 호가끼리 뺀 값")),
+    card("호가 추이", "조사일마다 그때 나와 있던 물건의 중위 호가와 사분위 구간입니다. " + (S.pk == null ? "평형이 섞여 있으니 평형을 골라 읽으세요." : ""), facets((n, tt) => lineChart(n, one(quartPts(cx, tt, ok, "p")), { fmt: eok, tip: p => `${eok(rnd(p.y))} (${eok(rnd(p.lo))}~${eok(rnd(p.hi))}, ${p.n}건)` }))),
+    h("div", { class: "grid2" },
+      card("물량 추이", "음영은 하한과 상한 사이, 선은 그 가운데 값입니다.", facets((n, tt) => lineChart(n, one(volPts(cx, tt, ok)), { zero: true, H: 220, tip: p => bandTxt(p) + "건" }))),
+      card("신규와 소멸", "위가 신규, 아래가 소멸입니다.", facets((n, tt) => { const r = flowRows(tt, [cx], ok); flowChart(n, r); const e = enterNote(r); e && n.append(e); })),
+      card("평형별 매매와 전세", "중위 호가와 괄호 안 물건 수입니다. 전세가율은 양쪽 모두 3건 이상일 때만 냅니다. 행을 누르면 그 평형만 봅니다.", table([{ t: "평형", l: 1, v: r => r.p + "평" }, { t: "매매", v: r => r.na ? `${eok(rnd(r.s))} (${r.na})` : "—" }, { t: "전세", v: r => r.nb ? `${eok(rnd(r.j))} (${r.nb})` : "—" }, { t: "전세가율", v: r => pct(r.ratio, 0) }, { t: "차이", v: r => eok(rnd(r.gap)) }], J, { go: r => { S.pk = r.p; render(); } })),
+      card("중위 대비 낮은 호가", "같은 평형 중위와 비교합니다.", top.length ? h("ul", { class: "list" }, top.map(u => unitItem(u, [h("b", {}, eok(u.p)), h("div", { class: tone(u.vs) }, pct(u.vs))]))) : emptyList("비교할 물건이 부족합니다.")),
+      card("동별 물건", null, table([{ t: "동", l: 1, v: r => r[0] + "동" }, { t: "물건", v: r => r[1].length }, { t: "최저", v: r => eok(sorted(r[1].map(u => u.p))[0]) }, { t: "최고", v: r => eok(sorted(r[1].map(u => u.p)).at(-1)) }], S.tt === "both" ? [] : dong), S.tt === "both" && emptyList("매매와 전세 가격은 섞지 않습니다. 위에서 하나를 고르세요.")))];
+}
+const rnd = v => v == null ? v : Math.round(v / 100) * 100;
+
+/* ── 시장 추이 ── */
+const pageTrends = () => [
+  card("동일 물건 호가지수", "첫 조사를 100으로 두고, 두 조사에 연달아 나온 같은 물건의 평균 호가 변동만 이어 붙입니다. 매물 구성이 바뀌는 효과가 없어 호가 방향을 가장 깨끗하게 보여줍니다. 새로 나온 매물의 가격 수준은 담지 않습니다.", facets((n, tt) => lineChart(n, cxSeries(cx => idxPts(cx, tt, shown)), { fmt: v => v.toFixed(1), H: 300, tip: p => `${p.y.toFixed(2)} (비교 ${p.n}건)` }))),
+  card("물량 추이", "세로 막대는 하한과 상한 사이, 선은 가운데 값입니다. 조사하지 않은 날은 0이 아니라 빈칸입니다.", facets((n, tt) => lineChart(n, cxSeries(cx => volPts(cx, tt, shown)), { zero: true, H: 300, tip: p => bandTxt(p) + "건" }))),
+  card("신규와 소멸", "직전 조사 대비입니다. 위가 신규, 아래 옅은 막대가 소멸입니다.", facets((n, tt) => { const r = flowRows(tt, vis(), shown); flowChart(n, r); const e = enterNote(r); e && n.append(e); })),
+  card("호가 인하율", "이어진 물건 중 호가를 내린 비율입니다. 물량보다 먼저 움직이는 매도 압력 지표로 봅니다. 10건 미만이면 그리지 않습니다.", facets((n, tt) => lineChart(n, cxSeries(cx => cutPts(cx, tt, shown)), { zero: true, fmt: v => pct(v, 0), tip: p => `${pct(p.y)} (${p.down}/${p.n}건)` }))),
+  card("평당 호가", "공급면적 3.3㎡당 중위 호가(만원)입니다. 평형 구성이 바뀌면 값도 바뀌니 평형을 고정하고 읽으세요.", facets((n, tt) => lineChart(n, cxSeries(cx => quartPts(cx, tt, shown, "ppy").map(p => p && { y: p.y, n: p.n })), { H: 300, tip: p => `${num(p.y)}만 (${p.n}건)` })))];
+
+/* ── 매물 구조 ── */
+function pageStructure() {
+  const per = (fn, min) => tts().map(tt => h("div", { class: "facet" }, S.tt === "both" && h("h3", {}, TT[tt]), h("div", { class: "panels" }, vis().map(cx => { const us = sel(LI, tt, only(cx)).filter(u => u.p && u.expo); return us.length >= min && h("div", {}, h("h3", {}, sw(cx), ` ${cxName(cx)} ${us.length}건`), plot(n => fn(n, us, cxColor(cx)))); }))));
+  const B = [["7일 이내", 7], ["8~30일", 30], ["31~60일", 60], ["61~90일", 90], ["90일 초과", 1e9]];
+  const dom = tts().flatMap(tt => vis().map(cx => ({ cx, tt, us: sel(LI, tt, only(cx)).filter(u => u.expo) }))).filter(r => r.us.length).map(r => { const age = r.us.map(u => { const f = BYUID.get(u.uid)?.[0] || u; return Math.max(0, Math.floor((SN[LI].t - Math.min(Date.parse(u.expo), Date.parse(f.expo || u.expo), SN[f.i].t)) / DAY)); }); let p = -1; return { ...r, med: median(age), n: B.map(([, m]) => { const k = age.filter(a => a > p && a <= m).length; p = m; return k; }) }; });
+  const jr = vis().flatMap(cx => pysOf(cx).map(p => ({ cx, p, ...jeonse(cx, p) })).filter(r => r.ratio)).sort((a, b) => b.ratio - a.ratio);
+  return [
+    card("호가 분포", "옅은 막대는 중복을 포함한 원시 매물, 진한 막대는 중복을 묶은 물건입니다.", per(hist, 2)),
+    card("등록일과 호가", "점 하나가 물건 하나입니다. 지금 살아 있는 매물만 보이므로 과거로 갈수록 실제보다 적습니다. 물량 증감은 시장 추이에서 읽으세요.", per(dots, 1)),
+    h("div", { class: "grid2" },
+      card("전세가율 순위", "중위 전세 호가 ÷ 중위 매매 호가입니다. 필터와 상관없이 모든 평형을 봅니다.", jr.length ? table([{ t: "단지", l: 1, v: r => [sw(r.cx), cxName(r.cx)] }, { t: "평형", v: r => r.p + "평" }, { t: "전세가율", v: r => h("b", {}, pct(r.ratio, 0)) }, { t: "매매", v: r => eok(rnd(r.s)) }, { t: "전세", v: r => eok(rnd(r.j)) }, { t: "차이", v: r => eok(rnd(r.gap)) }], jr) : emptyList("양쪽 모두 3건 이상인 평형이 없습니다.")),
+      card("매물 체류기간", "조사에서 처음 관측된 날(또는 그때의 등록일)부터 센 날수입니다. 네이버 등록일은 재등록하면 새로 잡혀서 쓰지 않습니다. 조사를 시작하기 전이나 단지를 넣기 전부터 있던 물건은 실제보다 짧게 나옵니다.", h("div", { class: "key" }, B.map((b, i) => h("span", {}, h("i", { class: "sw", style: { background: `var(--o${i + 1})` } }), b[0]))),
+        h("div", { class: "bargrid" }, dom.flatMap(r => [h("span", {}, cxName(r.cx) + (S.tt === "both" ? " " + TT[r.tt] : "")), h("div", { class: "bar", onpointermove: e => tip(e, h("b", {}, cxName(r.cx)), ...B.map((b, i) => tr(`var(--o${i + 1})`, b[0], `${r.n[i]}건`))), onpointerleave: untip }, r.n.map((k, i) => k > 0 && h("i", { style: { flex: String(k), background: `var(--o${i + 1})` } }))), h("span", { class: "mut" }, `중위 ${Math.round(r.med)}일`)]))))];
+}
+
+/* ── 매물 목록 ── */
+const LCOL = [
+  { k: "w", t: "", l: 1, v: r => r.gone ? "" : star(r.u) }, { k: "cx", t: "단지", l: 1, s: r => cxName(r.u.cx), v: r => [sw(r.u.cx), cxName(r.u.cx)] }, { k: "tt", t: "거래", l: 1, s: r => r.u.tt, v: r => TT[r.u.tt] },
+  { k: "dong", t: "동", s: r => parseInt(r.u.dong) || 1e9, v: r => r.u.dong }, { k: "py", t: "평형", s: r => r.u.py, v: r => pyLabel(r.u) }, { k: "ty", t: "타입", l: 1, s: r => r.u.ty, v: r => r.u.ty || "—" }, { k: "fi", t: "층", s: r => r.u.fb, v: r => r.u.fi || r.u.fb },
+  { k: "p", t: "호가", s: r => r.u.p, v: r => h("b", {}, eok(r.u.p)) }, { k: "d", t: "변동", s: r => r.d, v: r => r.gone ? h("span", { class: "tag" }, "소멸") : r.neu ? h("span", { class: "tag hot" }, "신규") : r.d ? h("span", { class: tone(r.d) }, signed(r.d, eok)) : "—" },
+  { k: "vs", t: "중위 대비", s: r => r.u.vs, v: r => r.gone || r.u.vs == null ? "—" : h("span", { class: tone(Math.round(r.u.vs * 100)) }, pct(r.u.vs, 0)) }, { k: "ppy", t: "평당", s: r => r.u.ppy, v: r => r.u.ppy ? num(r.u.ppy) : "—" },
+  { k: "n", t: "매물", s: r => r.u.n, v: r => r.u.n }, { k: "expo", t: "등록일", s: r => r.u.expo, v: r => r.u.expo || "—" }, { k: "desc", t: "설명", l: 1, cls: "desc", v: r => r.u.d }];
+function listRows() {
+  const out = []; for (const tt of tts()) { const f = flow(LI, tt), del = new Map(f.kept.map(x => [x.u, x.d])), neu = new Set(f.neu); for (const u of sel(LI, tt)) out.push({ u, d: del.get(u), neu: neu.has(u) }); for (const u of f.gone) out.push({ u, gone: true }); } return out;
+}
+const CHIPS = [["all", "전체", r => !r.gone], ["new", "신규", r => r.neu], ["down", "호가 인하", r => r.d < 0], ["up", "호가 인상", r => r.d > 0], ["cheap", "저가 후보", r => !r.gone && r.u.cheap], ["watch", "관심", r => !r.gone && WATCH.has(r.u.uid)], ["gone", "소멸", r => r.gone]];
+function filtered(all) {
+  const q = S.q.trim().toLowerCase(), f = CHIPS.find(c => c[0] === S.chip)[2], c = LCOL.find(x => x.k === S.sort.key), d = S.sort.dir;
+  return all.filter(r => f(r) && (!q || [cxName(r.u.cx), r.u.dong + "동", r.u.ty, r.u.d, ...r.u.rt].join(" ").toLowerCase().includes(q))).sort((a, b) => { const x = c.s(a), y = c.s(b); return x == null ? (y == null ? 0 : 1) : y == null ? -1 : (typeof x === "string" ? x.localeCompare(y, "ko") : x - y) * d; });
+}
+function pageListings() {
+  const all = listRows(), box = h("div"), inp = h("input", { class: "text search", type: "search", placeholder: "동, 타입, 설명, 중개사 검색", "aria-label": "매물 검색", value: S.q });
+  const draw = () => { const rs = filtered(all); box.replaceChildren(h("p", { class: "sub" }, `${num(rs.length)}건 · 행을 누르면 호가 이력이 열립니다.`), rs.length ? table(LCOL, rs.slice(0, S.limit), { tall: 1, sort: S.sort, onSort: c => { S.sort = { key: c.k, dir: S.sort.key === c.k ? -S.sort.dir : 1 }; draw(); }, go: r => openUnit(r.u) }) : emptyList("조건에 맞는 물건이 없습니다."), rs.length > S.limit ? h("button", { class: "btn", type: "button", onclick: () => { S.limit += 300; draw(); } }, `더 보기 (${num(rs.length - S.limit)}건 남음)`) : ""); };
+  inp.addEventListener("input", () => { S.q = inp.value; draw(); }); draw();
+  return [h("section", { class: "card" }, h("div", { class: "row", style: { marginBottom: "10px" } }, CHIPS.map(c => h("button", { class: "chip", type: "button", "aria-pressed": String(S.chip === c[0]), onclick: e => { S.chip = c[0]; for (const b of e.currentTarget.parentNode.querySelectorAll(".chip")) b.setAttribute("aria-pressed", String(b === e.currentTarget)); draw(); } }, c[1], h("b", {}, all.filter(c[2]).length))), inp, h("button", { class: "btn", type: "button", onclick: () => csv(filtered(all)) }, "CSV 저장")), box)];
+}
+function csv(rs) {
+  // 설명·상호는 남이 쓴 글이다. =,+,-,@로 시작하면 엑셀이 수식으로 실행하므로 막는다.
+  const q = v => { let s = String(v ?? ""); if (typeof v === "string" && /^[=+\-@\t\r]/.test(s)) s = "'" + s; return `"${s.replaceAll('"', '""')}"`; };
+  const L = [["단지", "거래", "동", "평형", "타입", "층", "방향", "호가(만원)", "변동(만원)", "상태", "평당(만원)", "매물수", "등록일", "중개사", "설명", "매물번호"], ...rs.map(({ u, d, neu, gone }) => [cxName(u.cx), TT[u.tt], u.dong, u.py, u.ty, u.fi, u.dir, u.p, d, gone ? "소멸" : neu ? "신규" : "유지", u.ppy && Math.round(u.ppy), u.n, u.expo, u.rt.join(", "), u.d, u.arts.join(" ")])];
+  const a = h("a", { href: URL.createObjectURL(new Blob(["\ufeff" + L.map(r => r.map(q).join(",")).join("\r\n")], { type: "text/csv" })), download: `매물_${SN[LI].day}.csv` }); a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+}
+
+/* ── 물건 상세 ── */
+let lastFocus = null;
+function openUnit(u) {
+  untip(); lastFocus = document.activeElement;
+  const H = u.uid ? BYUID.get(u.uid) : [u], m = new Map(H.map(x => [x.i, x])), first = H.find(x => x.p), dif = first && u.p ? u.p - first.p : 0;
+  const DIR = { SS: "남", EE: "동", WW: "서", NN: "북", ES: "남동", SE: "남동", WS: "남서", SW: "남서", EN: "북동", NE: "북동", WN: "북서", NW: "북서" };
+  $("drawer-title").replaceChildren(h("h2", {}, uName(u)), h("span", { class: "meta" }, `${TT[u.tt]} · ${pyLabel(u)} · 타입 ${u.ty || "—"}`));
+  const c = h("div"), kv = (k, v) => [h("dt", {}, k), h("dd", {}, v)];
+  $("drawer-body").replaceChildren(
+    h("div", { class: "row" }, h("span", { class: "big" }, eok(u.p)), dif !== 0 && h("span", { class: tone(dif) }, `첫 관측보다 ${signed(dif, eok)}`), u.i < LI && h("span", { class: "tag" }, `${SN[u.i].day} 조사까지 관측`)),
+    h("h3", {}, "호가 이력"), c,
+    h("h3", {}, "물건 정보"), h("dl", { class: "kv" }, kv("층", u.fi || "—"), kv("방향", DIR[u.dir] || u.dir || "—"), kv("면적", `공급 ${u.sup ?? "?"}㎡ · 전용 ${u.ex ?? "?"}㎡`), kv("평당 호가", u.ppy ? num(u.ppy) + "만원" : "—"), kv("중위 대비", u.vs == null ? "비교 대상 부족" : pct(u.vs)), kv("묶인 호가", u.pmin === u.pmax ? eok(u.p) : `${eok(u.pmin)}~${eok(u.pmax)}`), kv("최초 등록", u.expo || "—"), kv("최근 확인", u.conf || "—"), kv("관측", `${H.length}회 (${SN[H[0].i].day}부터)`)),
+    u.d && h("h3", {}, "설명"), u.d && h("p", {}, u.d),
+    h("h3", {}, `중개사 ${u.rt.length}곳`), h("p", { class: "mut" }, u.rt.join(", ") || "—"),
+    h("h3", {}, `네이버 매물 ${u.arts.length}건`), h("div", { class: "row" }, u.arts.slice(0, 30).map(no => h("a", { href: `https://fin.land.naver.com/articles/${no}`, target: "_blank", rel: "noopener noreferrer" }, no))));
+  $("drawer").hidden = $("scrim").hidden = false; $("drawer-close").focus();
+  lineChart(c, [{ name: "호가", color: cxColor(u.cx), pts: SN.map((_, i) => m.get(i)?.p ? { y: m.get(i).p } : null) }], { fmt: eok, H: 190 });
+}
+function closeUnit() { if ($("drawer").hidden) return; $("drawer").hidden = $("scrim").hidden = true; untip(); lastFocus?.focus?.(); }

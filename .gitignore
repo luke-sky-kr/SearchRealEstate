@@ -10,3 +10,4 @@ __pycache__/
 .DS_Store
 *:Zone.Identifier
 dashboard/index.html
+data/watchlist.json

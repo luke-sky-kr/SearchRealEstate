@@ -138,6 +138,36 @@ def ensure_source_dir_column(con):
         con.execute("ALTER TABLE snapshots ADD COLUMN source_dir TEXT")
 
 
+def load_rows(cur, sid, snapshot_dir, only=None):
+    """수집 폴더의 매물 파일을 스냅샷 sid의 행으로 넣는다. only=단지번호 집합이면 그 단지만.
+    (원시 건수, 대표 건수)를 돌려준다."""
+    n_rows = n_repr = 0
+    for path in sorted(glob.glob(os.path.join(snapshot_dir, "*.json"))):
+        m = ARTICLE_FILE_RE.match(os.path.basename(path)[:-len(".json")])
+        if not m:
+            continue  # counts.json / complexes.json 등은 건너뛴다
+        complex_no, trade_type = m.group(1), m.group(2)
+        if only is not None and complex_no not in only:
+            continue
+        with open(path, encoding="utf-8") as f:
+            items = json.load(f)
+        seen, reprs = set(), set()
+        for item in items:
+            for row in flatten(item, trade_type):
+                if row["article_no"] in seen:
+                    continue  # 페이지 경계 중복 / 묶음 간 중복 방지
+                seen.add(row["article_no"])
+                if row["is_repr"]:
+                    reprs.add(row["article_no"])
+                row["snapshot_id"] = sid
+                row["complex_no"] = complex_no
+                cur.execute(INSERT_SQL, row)
+        n_rows += len(seen)
+        n_repr += len(reprs)
+        print(f"  {complex_no}_{trade_type}: 대표 {len(reprs)}건 / 원시 {len(seen)}건")
+    return n_rows, n_repr
+
+
 def ingest(snapshot_dir, notes="", force=False):
     con = sqlite3.connect(DB)
     cur = con.cursor()
@@ -162,27 +192,7 @@ def ingest(snapshot_dir, notes="", force=False):
                 (collected_at, notes, src))
     sid = cur.lastrowid
 
-    n_rows = n_repr = 0
-    for path in sorted(glob.glob(os.path.join(snapshot_dir, "*.json"))):
-        m = ARTICLE_FILE_RE.match(os.path.basename(path)[:-len(".json")])
-        if not m:
-            continue  # counts.json / complexes.json 등은 건너뛴다
-        complex_no, trade_type = m.group(1), m.group(2)
-        items = json.load(open(path, encoding="utf-8"))
-        seen, reprs = set(), set()
-        for item in items:
-            for row in flatten(item, trade_type):
-                if row["article_no"] in seen:
-                    continue  # 페이지 경계 중복 / 묶음 간 중복 방지
-                seen.add(row["article_no"])
-                if row["is_repr"]:
-                    reprs.add(row["article_no"])
-                row["snapshot_id"] = sid
-                row["complex_no"] = complex_no
-                cur.execute(INSERT_SQL, row)
-        n_rows += len(seen)
-        n_repr += len(reprs)
-        print(f"  {complex_no}_{trade_type}: 대표 {len(reprs)}건 / 원시 {len(seen)}건")
+    n_rows, n_repr = load_rows(cur, sid, snapshot_dir)
 
     con.commit()
     print(f"snapshot #{sid} @ {collected_at}: 대표 {n_repr}건 / 원시 {n_rows}건 적재")
