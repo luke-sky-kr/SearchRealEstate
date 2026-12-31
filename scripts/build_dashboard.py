@@ -12,6 +12,9 @@ import json, sqlite3, sys, os, statistics
 from collections import defaultdict
 
 HERE = os.path.dirname(os.path.abspath(__file__))
+if HERE not in sys.path:
+    sys.path.insert(0, HERE)
+from dedup import realtor_key  # noqa: E402
 DB = os.path.join(HERE, "..", "data", "monitor.db")
 TEMPLATE = os.path.join(HERE, "..", "dashboard", "template.html")
 DEFAULT_OUT = os.path.join(HERE, "..", "dashboard", "index.html")
@@ -145,6 +148,14 @@ def build(db=DB):
                             GROUP BY snapshot_id, complex_no ORDER BY 1, 2"""):
         coverage[r["snapshot_id"]].append(r["complex_no"])
 
+    # 중개사별 매물 수. 앱이 '여러 중개사가 한꺼번에 내린(올린)' 조사를 가려내는 데 쓴다.
+    # 상호 표기만 바꾼 것을 철회로 보지 않도록 dedup과 같은 키로 센다.
+    rkey = {n: realtor_key(n) or n for n in {a["realtor"] for a in arts if a["realtor"]}}
+    brokers = defaultdict(lambda: defaultdict(lambda: defaultdict(int)))
+    for a in arts:
+        if a["realtor"]:
+            brokers[str(a["snapshot_id"])][f'{a["complex_no"]}|{a["trade_type"]}'][rkey[a["realtor"]]] += 1
+
     groups = defaultdict(list)
     for a in arts:
         groups[(a["snapshot_id"], a["group_key"])].append(a)
@@ -196,6 +207,8 @@ def build(db=DB):
         "snapshots": snapshots,
         "coverage": {str(k): v for k, v in coverage.items()},
         "regroup": {str(k): v for k, v in regroup.items()},
+        "brokers": brokers,
+        "realtorKey": rkey,
         "units": units,
         "integrity": integrity,
         # 평형 키는 단지마다 따로다 — "단지번호|대표전용면적"

@@ -87,9 +87,12 @@ function flowChart(host, rows) {
       if (u) { s.append(sv("rect", { ...box, y: Y(a + u), height: Math.max(1, Y(a) - Y(a + u) - 1), fill: cxColor(x.cx) })); a += u; }
       if (d) { s.append(sv("rect", { ...box, y: Y(-b) + 1, height: Math.max(1, Y(-b - d) - Y(-b) - 1), fill: cxColor(x.cx), opacity: .5 })); b += d; }
     }
+    const bk = p.r.flatMap(x => x.bulk || []);
+    if (bk.length) s.append(txt(x0 + w / 2, T + 10, "⚠", { fill: "var(--warn)", "font-size": 14 }));
     const hit = sv("rect", { x: x0, width: w, y: 0, height: H, fill: "transparent" });
     hit.addEventListener("pointermove", e => tip(e, h("b", {}, `${SN[p.j].day} → ${SN[p.i].day} (${dayN(p.days)})`), tr(null, "실제 건수", `신규 ${na} · 소멸 ${nb} · 순 ${signed(na - nb)}`), tr(null, "7일당", `신규 ${num(a)} · 소멸 ${num(b)}`),
-      ...p.r.filter(x => x.neu || x.gone || x.enter).map(x => tr(cxColor(x.cx), cxName(x.cx), x.enter ? `편입 ${x.enter}` : `+${x.neu} −${x.gone}`))));
+      ...p.r.filter(x => x.neu || x.gone || x.enter).map(x => tr(cxColor(x.cx), cxName(x.cx), x.enter ? `편입 ${x.enter}` : `+${x.neu} −${x.gone}`)),
+      ...bk.map(b => tr(null, `⚠ ${cxName(b.cx)}`, `중개사 ${b.z.length}곳 ${BULK_NAME[b.dir]}`))));
     hit.addEventListener("pointerleave", untip); s.append(hit);
   }
   host.append(s);

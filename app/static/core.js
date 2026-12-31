@@ -47,7 +47,7 @@ function offline(msg) { $("offline").hidden = !msg; $("offline").textContent = m
 function toast(msg) { const t = h("div", { class: "toast" }, msg); $("toasts").append(t); setTimeout(() => t.remove(), 5000); }
 
 /* ── 모델 ── */
-let D = null, STATUS = null, CX = [], COLOR = {}, SN = [], LI = -1, IDX, BYUID, LEAVES, FLOW, PERIODS = [], WATCH = new Set();
+let D = null, STATUS = null, CX = [], COLOR = {}, SN = [], LI = -1, IDX, BYUID, LEAVES, FLOW, BULK, PERIODS = [], WATCH = new Set();
 const cxName = cx => D.complexes[cx] || cx;
 const cxColor = cx => COLOR[cx] || "var(--muted)";
 const covered = (i, cx) => i >= 0 && (D.coverage[SN[i].id] || []).includes(cx);
@@ -63,7 +63,7 @@ function setData(d) {
   Object.keys(d.complexes).sort((a, b) => String(d.addedAt[a] || "").localeCompare(String(d.addedAt[b] || ""))
     || cxName(a).localeCompare(cxName(b), "ko")).forEach((c, i) => { if (i < 8) COLOR[c] = `var(--s${i + 1})`; });
   const at = new Map(SN.map((s, i) => [s.id, i]));
-  IDX = new Map(); BYUID = new Map(); LEAVES = new Map(); FLOW = new Map(); PERIODS = periods();
+  IDX = new Map(); BYUID = new Map(); LEAVES = new Map(); FLOW = new Map(); BULK = new Map(); PERIODS = periods();
   for (const u of d.units) {
     u.i = at.get(u.sid); u.ppy = u.p && u.sup ? u.p / (u.sup / PY) : null;
     u.lk = [u.cx, u.dong, u.pk, u.ty, u.fb].join("\u001f");
@@ -119,6 +119,29 @@ function flow(i, tt, ok = shown, j = i - 1) {
   const f = rawFlow(i, tt, j);
   return { kept: f.kept.filter(x => ok(x.u)), neu: f.neu.filter(ok), gone: f.gone.filter(ok), enter: f.enter.filter(ok), regroup: f.regroup.filter(ok) };
 }
+
+/* 일괄 철회·재게시 감지. 여러 중개사가 광고를 한꺼번에 내리면 팔리지 않은 물건이 소멸로 찍히고,
+   싼 매물이 빠지면서 대표 호가까지 오른 것처럼 보인다. 수치는 고치지 않고 경고만 붙인다.
+   기준은 과거 조사 전체로 맞췄다: 한 곳의 변동은 흔하지만(25건) 3곳 이상은 2026-12-31 신현대뿐이다. */
+const BULK_RULE = { brokers: 3, each: 5, left: .1, share: .1 };
+function bulk(j, i, cx, tt) {
+  const k = `${j}>${i}|${cx}|${tt}`; if (BULK.has(k)) return BULK.get(k);
+  const out = [];
+  if (D.brokers && covered(j, cx) && covered(i, cx)) {
+    const cnt = n => D.brokers[SN[n].id]?.[cx + "|" + tt] || {}, A = cnt(j), B = cnt(i);
+    for (const [dir, P, Q] of [["out", A, B], ["in", B, A]]) {      // in은 out을 거꾸로 본 것
+      const z = Object.keys(P).filter(r => P[r] >= BULK_RULE.each && (Q[r] || 0) <= BULK_RULE.left * P[r]).sort((a, b) => P[b] - P[a]);
+      const add = o => z.reduce((s, r) => s + (o[r] || 0), 0), all = Object.values(P).reduce((s, n) => s + n, 0);
+      if (z.length < BULK_RULE.brokers || (add(P) - add(Q)) / all < BULK_RULE.share) continue;
+      const set = new Set(z), rest = n => at(n, tt).filter(u => u.cx === cx && u.rt.some(r => !set.has(D.realtorKey[r] || r))).length;
+      out.push({ dir, j, i, cx, tt, z, a: add(A), b: add(B), rest: [rest(j), rest(i)] });
+    }
+  }
+  BULK.set(k, out); return out;
+}
+/* 조사 구간 ps에 걸친 경고. 단지·거래유형 단위 판정이라 평형 필터와 무관하다. */
+const bulks = (cxs, tts, ps = PERIODS) => ps.flatMap(p => cxs.flatMap(cx => tts.flatMap(tt => bulk(p.j, p.i, cx, tt))));
+const BULK_NAME = { out: "일괄 철회", in: "일괄 재게시" };
 
 /* ── 상태 ── */
 const STORE = "nm-app-v1";
