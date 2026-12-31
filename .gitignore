@@ -11,3 +11,4 @@ __pycache__/
 *:Zone.Identifier
 dashboard/index.html
 data/watchlist.json
+config/data_go_kr.key

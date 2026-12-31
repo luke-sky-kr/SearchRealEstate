@@ -80,6 +80,8 @@ scripts/backup.py         DB(최근 4개)·수집 원본·판정 JSON을 OneDriv
 dashboard/template.html   대시보드 앱 본체 (여기를 고친다. index.html은 생성물)
 scripts/supplement.py     새 단지 하나만 받아 최신 스냅샷에 합치는 보강 조사
 scripts/drop_snapshot.py  최신 스냅샷 하나를 지운다 (조사 대체용)
+scripts/collect_trades.py 국토부 매매 실거래가 → trades. 전월세는 받지 않는다 (인증키는 config/data_go_kr.key, git 제외. run_all에는 아직 안 붙음)
+config/trade_areas.json   실거래를 받을 구·법정동 + 단지 대응표(네이버 단지번호 → 국토부 aptSeq)
 config/complexes.json     조사 대상 단지 목록 (앱의 단지 관리가 고친다)
 app/server.py             데스크톱 앱 서버 (127.0.0.1:8765, 표준 라이브러리만)
 app/static/               앱 화면 — core(모델·상태) / charts(SVG) / pages(화면) / app(조사·단지 관리)

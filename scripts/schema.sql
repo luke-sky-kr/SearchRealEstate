@@ -119,3 +119,36 @@ CREATE TABLE IF NOT EXISTS unit_events (
 CREATE INDEX IF NOT EXISTS idx_unit_links_unit ON unit_links(unit_id, snapshot_id);
 CREATE INDEX IF NOT EXISTS idx_unit_events_unit ON unit_events(unit_id, snapshot_id);
 CREATE INDEX IF NOT EXISTS idx_unit_events_snap ON unit_events(snapshot_id, event);
+
+-- ── 매매 실거래 (국토교통부 실거래가 오픈API) ─────────────────────────
+-- 매물과 달리 스냅샷에 묶지 않는다. 계약월로 언제든 다시 받을 수 있고, 시간축은
+-- 조사일이 아니라 계약일(deal_date)이다. 같은 계약월을 다시 받아 늦은 신고·해제·
+-- 등기를 갱신하므로, 나중에 바뀌는 값(동·등기일·해제)은 UNIQUE 키에 넣지 않는다.
+-- API에 거래 고유번호가 없어 값이 모두 같은 거래는 dup_seq로 구분한다.
+CREATE TABLE IF NOT EXISTS trades (
+  trade_id        INTEGER PRIMARY KEY,
+  lawd_cd         TEXT NOT NULL,          -- 시군구 코드 5자리 (서초 11650, 강남 11680, 용산 11170)
+  umd_name        TEXT NOT NULL,          -- 법정동
+  jibun           TEXT NOT NULL DEFAULT '',
+  apt_name        TEXT NOT NULL,          -- 국토부 단지명 원문 (네이버 이름과 다를 수 있다)
+  complex_no      TEXT REFERENCES complexes(complex_no), -- config/trade_areas.json 대응표. 관심 단지 아님 = NULL
+  deal_date       TEXT NOT NULL,          -- 계약일 YYYY-MM-DD
+  area_exclusive  REAL NOT NULL,          -- 전용면적 ㎡
+  floor           INTEGER NOT NULL DEFAULT 0, -- 실제 층. 0=미상 (NULL이면 UNIQUE가 안 걸린다)
+  price_krw       INTEGER NOT NULL,       -- 만원. 매매가
+  dup_seq         INTEGER NOT NULL DEFAULT 1, -- 위 값이 모두 같은 거래의 순번
+  apt_seq         TEXT,                   -- 국토부 단지 일련번호 (aptSeq). 단지 대응의 1차 키
+  building        TEXT,                   -- 동. 소유권 이전등기가 끝난 건만 공개
+  registered_date TEXT,                   -- 등기일
+  deal_method     TEXT,                   -- 중개거래 / 직거래 (직거래는 중위가에서 뺀다)
+  canceled        INTEGER NOT NULL DEFAULT 0 CHECK (canceled IN (0,1)), -- 1=해제. 행은 지우지 않는다
+  canceled_date   TEXT,
+  first_seen_at   TEXT NOT NULL,          -- 우리가 처음 받은 시각 (KST). 신고 지연 측정용
+  last_seen_at    TEXT NOT NULL,          -- 마지막으로 응답에 있던 시각
+  raw_json        TEXT,                   -- 원본 응답 보존
+  UNIQUE (lawd_cd, umd_name, jibun, apt_name, deal_date,
+          area_exclusive, floor, price_krw, dup_seq)
+);
+
+CREATE INDEX IF NOT EXISTS idx_trades_cx ON trades(complex_no, deal_date);
+CREATE INDEX IF NOT EXISTS idx_trades_month ON trades(lawd_cd, deal_date);
